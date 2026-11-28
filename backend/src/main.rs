@@ -7859,9 +7859,12 @@ mod tests {
     /// the read gives for those bytes. A value equal to a rail as the
     /// dictionary writes it is inside: 0.1 under max 0.1, 0.2, 0.3 and
     /// 0.001 likewise, 0.7 over min 0.7, 0.1 and 0.5 in the allowed set
-    /// [0.1, 0.5], 1000.1 and 100000.1 on a step of 0.1, and the largest
-    /// float32 under max 3.4028234663852886e38. The float32 one step past
-    /// each rail, and a value off its step or out of its set, is outside.
+    /// [0.1, 0.5], 1000.1 and 100000.1 on a step of 0.1, the largest
+    /// float32 under max 3.4028234663852886e38, and zero on a step of
+    /// 0.1 from min -0.3. The float32 one step past each rail, and a
+    /// value off its step or out of its set, is outside: zero among
+    /// them on a step of 3 from min -10^16, whose on-step values there
+    /// are -1 and 2.
     #[test]
     fn a_float32_gets_one_verdict_in_every_form() {
         // The float32 one step above, and below, a positive value.
@@ -7926,6 +7929,25 @@ mod tests {
                     "340282350000000000000000000000000000000".into(),
                     true,
                 )],
+            ),
+            (
+                json!({ "min": -0.3, "step": 0.1 }),
+                0.0,
+                vec![
+                    (0.0, "0".into(), true),
+                    (-0.3, "-0.3".into(), true),
+                    (0.1, "0.1".into(), true),
+                    (0.05, "0.05".into(), false),
+                ],
+            ),
+            (
+                json!({ "min": -10000000000000000.0, "step": 3.0 }),
+                2.0,
+                vec![
+                    (2.0, "2".into(), true),
+                    (-1.0, "-1".into(), true),
+                    (0.0, "0".into(), false),
+                ],
             ),
         ];
 
