@@ -318,7 +318,14 @@ export default function TunablesPage({
                   })`
               : `Parameters updated and reloaded (${result.uploaded_bytes} bytes uploaded)`,
           );
-          reloadTimer.current = window.setTimeout(loadParams, 500);
+          // One reload is pending at most, and it reads only while its
+          // selection is still the one shown: a second apply replaces
+          // the first's reload instead of leaving it behind, where the
+          // cleanup of a later selection could no longer cancel it.
+          window.clearTimeout(reloadTimer.current);
+          reloadTimer.current = window.setTimeout(() => {
+            if (!left()) loadParams();
+          }, 500);
         } else if (staged && staged.step !== "applied") {
           // The pipeline refused before apply: active bytes untouched.
           const verdict =

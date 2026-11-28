@@ -212,6 +212,64 @@ describe("Tunables", () => {
     expect(reads(server)).toEqual(["00A000", "00A000", "00A000"]);
   });
 
+  /** Apply twice, each answered at once, inside the 500 ms before the
+   *  first apply's reload. */
+  const applyTwice = async () => {
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+  };
+
+  it("reloads once after two applies of the component shown", async () => {
+    const server = serve();
+    renderWithQuery(<TunablesPage selectedTarget="t1" />);
+    await waitFor(() => expect(shown()).toEqual(["1.5", "100"]));
+    vi.useFakeTimers();
+    await applyTwice();
+    expect(server.sent.filter((r) => r.method === "POST")).toHaveLength(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PAST_RELOAD);
+    });
+    expect(reads(server)).toEqual(["00A000", "00A000"]);
+  });
+
+  it("drops both reloads of two applies when another component is chosen", async () => {
+    const server = serve();
+    renderWithQuery(<TunablesPage selectedTarget="t1" />);
+    await waitFor(() => expect(shown()).toEqual(["1.5", "100"]));
+    vi.useFakeTimers();
+    await applyTwice();
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "00B000" },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(shown()).toEqual(["9.25", "7"]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PAST_RELOAD);
+    });
+    expect(reads(server)).toEqual(["00A000", "00B000"]);
+    expect(shown()).toEqual(["9.25", "7"]);
+  });
+
+  it("asks for nothing more when the page closes after two applies", async () => {
+    const server = serve();
+    const page = renderWithQuery(<TunablesPage selectedTarget="t1" />);
+    await waitFor(() => expect(shown()).toEqual(["1.5", "100"]));
+    vi.useFakeTimers();
+    await applyTwice();
+    page.unmount();
+    const asked = server.calls();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PAST_RELOAD);
+    });
+    expect(server.calls()).toEqual(asked);
+  });
+
   it("asks for nothing more when an apply is answered after the page closed", async () => {
     const server = serve();
     const page = renderWithQuery(<TunablesPage selectedTarget="t1" />);
@@ -451,8 +509,9 @@ describe("Tunables 8-byte integers", () => {
 /* A field whose type the form does not know: any field before the
  * struct read answers, a nested leaf (the read expands a nested field
  * into its leaves, the struct gives the field), a variable-length
- * block's field. A typed integer past 2^53 goes as the text typed, as
- * a number it would arrive rounded; anything else as before. */
+ * block's field. A typed value goes as a number only when the JSON text
+ * of that number has exactly the typed value; any other goes as the
+ * text typed, since as a number it would arrive rounded. */
 describe("Tunables fields of unknown type", () => {
   const apply = () =>
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
