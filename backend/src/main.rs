@@ -7867,7 +7867,9 @@ mod tests {
     /// are -1 and 2, and from min -2^127, where they are -2 and 1. A
     /// min of 16777217 under a step with a fraction is a tie between
     /// two float32s: 16777216, the even one, is inside and 16777218 is
-    /// not.
+    /// not. An integer min one above the tie 2^62 + 2^38, which no
+    /// double tells from the tie, is written as the float32 above it:
+    /// that one is inside and 2^62 is not.
     #[test]
     fn a_float32_gets_one_verdict_in_every_form() {
         // The float32 one step above, and below, a positive value.
@@ -7967,6 +7969,14 @@ mod tests {
                 vec![
                     (16777216.0, "16777216".into(), true),
                     (16777218.0, "16777218".into(), false),
+                ],
+            ),
+            (
+                json!({ "min": 4611686293305294849i64, "step": 4503599627370495.5 }),
+                4611686568183201792.0,
+                vec![
+                    (4611686568183201792.0, "4611686568183201792".into(), true),
+                    (4611686018427387904.0, "4611686018427387904".into(), false),
                 ],
             ),
         ];

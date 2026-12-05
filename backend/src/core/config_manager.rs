@@ -112,7 +112,9 @@ impl FieldConstraints {
 
     /// Check one float32 value against the rails in float32 terms: the
     /// value as it is written, against each rail as a float32 holds it
-    /// (the float32 nearest the rail as the dictionary writes it). A
+    /// (the float32 nearest the rail: nearest the integer itself for a
+    /// rail written as one, however long, and nearest the double the
+    /// dictionary's reader gives for a rail written any other way). A
     /// number, the hex of the bytes it is written as and the number a
     /// read gives those bytes are one float32, so they get one verdict,
     /// and a value equal to a rail as written lies inside it: 0.1 under
@@ -123,14 +125,13 @@ impl FieldConstraints {
     /// min it counts from, at or past 2^128 is beyond every float32 and
     /// is not judged: each value is refused, the reason saying so.
     pub fn check_single(&self, v: f32) -> Result<(), String> {
-        let rail = |r: &Option<serde_json::Number>| r.as_ref().and_then(serde_json::Number::as_f64);
-        if let Some(min) = rail(&self.min) {
-            if v < min as f32 {
+        if let Some(min) = &self.min {
+            if single_nearest(min).is_some_and(|rail| v < rail) {
                 return Err(format!("{} below min {}", v, min));
             }
         }
-        if let Some(max) = rail(&self.max) {
-            if v > max as f32 {
+        if let Some(max) = &self.max {
+            if single_nearest(max).is_some_and(|rail| v > rail) {
                 return Err(format!("{} above max {}", v, max));
             }
         }
@@ -149,14 +150,27 @@ impl FieldConstraints {
             }
         }
         if let Some(allowed) = &self.allowed {
-            let mut values = allowed.iter().filter_map(serde_json::Number::as_f64);
-            if !values.any(|a| a as f32 == v) {
-                let set: Vec<f64> = allowed.iter().filter_map(|a| a.as_f64()).collect();
-                return Err(format!("{} not in allowed set {:?}", v, set));
+            if !allowed.iter().any(|a| single_nearest(a) == Some(v)) {
+                let set: Vec<String> = allowed.iter().map(|a| a.to_string()).collect();
+                return Err(format!("{} not in allowed set [{}]", v, set.join(", ")));
             }
         }
         Ok(())
     }
+}
+
+/// The float32 nearest a rail as the dictionary writes it. An integer
+/// rail is rounded once, from the integer: through a double first, one
+/// past 2^53 can land on a tie it only lies beside and round the wrong
+/// way.
+fn single_nearest(rail: &serde_json::Number) -> Option<f32> {
+    if let Some(r) = rail.as_i64() {
+        return Some(r as f32);
+    }
+    if let Some(r) = rail.as_u64() {
+        return Some(r as f32);
+    }
+    rail.as_f64().map(|r| r as f32)
 }
 
 /// The float32 step rule: `v` is the float32 that some on-step value,
@@ -194,26 +208,41 @@ fn on_single_step(v: f32, step: &serde_json::Number, base: &serde_json::Number) 
         }
         _ => Some(on_fractional_step(
             v,
-            (step_f, undecided(step, step_f)),
-            (base_f, undecided(base, base_f)),
+            HeldRail::of(step, step_f),
+            HeldRail::of(base, base_f),
         )),
     }
 }
 
-/// How far a rail may lie from the double holding it (`held`): half a
-/// unit in that double's last place when the rail has a fraction, since
-/// it was written in decimal, or is an integer the double cannot hold;
-/// nothing when the double is the rail exactly.
-fn undecided(rail: &serde_json::Number, held: f64) -> f64 {
-    let exact = match (rail.as_i64(), rail.as_u64()) {
-        (Some(r), _) => held as i128 == i128::from(r),
-        (_, Some(r)) => held as i128 == i128::from(r),
-        _ => held.fract() == 0.0,
-    };
-    if exact {
-        0.0
-    } else {
-        (held.abs().next_up() - held.abs()) / 2.0
+/// A rail as the step test for a rail with a fraction holds it.
+#[derive(Clone, Copy)]
+struct HeldRail {
+    /// The double nearest the rail.
+    held: f64,
+    /// What that double leaves out of an integer rail it cannot hold
+    /// (one past 2^53): a whole number, known exactly, and carried into
+    /// the sum so the rail counts as the integer it is. Zero otherwise.
+    left_out: f64,
+    /// How far a rail written with a fraction may lie from its double:
+    /// half a unit in the double's last place, since it was written in
+    /// decimal. Not known, so allowed as slack. Zero for a whole rail.
+    undecided: f64,
+}
+
+impl HeldRail {
+    fn of(rail: &serde_json::Number, held: f64) -> Self {
+        let integer = (rail.as_i64().map(i128::from)).or(rail.as_u64().map(i128::from));
+        let left_out = integer.map_or(0.0, |r| (r - held as i128) as f64);
+        let undecided = if held.fract() == 0.0 {
+            0.0
+        } else {
+            (held.abs().next_up() - held.abs()) / 2.0
+        };
+        Self {
+            held,
+            left_out,
+            undecided,
+        }
     }
 }
 
@@ -314,13 +343,15 @@ fn on_whole_step(v: f32, step: u128, base: u128, base_below_zero: bool) -> bool 
     ahead <= last - first
 }
 
-/// [`on_single_step`] when a rail has a fraction; the step and the base
-/// each come as (the double holding it, what [`undecided`] makes of
-/// it). Each candidate `base + k * step` is formed with its rounding
-/// error kept (the product's by a fused multiply, each sum's by the
-/// two-sum identity), so its distance from `v` is not lost to
-/// cancellation. The slack is what the rails' own doubles leave
-/// undecided: the base's, and the step's taken `k` times.
+/// [`on_single_step`] when a rail has a fraction. Each candidate
+/// `base + k * step` is formed with its rounding error kept (the
+/// product's by a fused multiply, each sum's by the two-sum identity),
+/// so its distance from `v` is not lost to cancellation. An integer
+/// rail too long for its double comes with what the double left out
+/// ([`HeldRail`]), which joins the sum: the rail counts as the integer
+/// it is. The slack is only what is not known, how far a rail written
+/// with a fraction lies from its double: the base's, and the step's
+/// taken `k` times.
 ///
 /// The reals that round to `v` end at the points halfway to its
 /// neighbours, and such a tie goes to the float32 whose last bit is
@@ -337,10 +368,9 @@ fn on_whole_step(v: f32, step: u128, base: u128, base_below_zero: bool) -> bool 
 /// 2^52, so `v` is 2^52 steps from zero or more and reaches across
 /// more than one step whatever the base. Two whole rails never come
 /// here.
-fn on_fractional_step(v: f32, step: (f64, f64), base: (f64, f64)) -> bool {
-    let ((step, step_slack), (base, base_slack)) = (step, base);
+fn on_fractional_step(v: f32, step: HeldRail, base: HeldRail) -> bool {
     let at = f64::from(v);
-    let nearest = ((at - base) / step).round();
+    let nearest = ((at - base.held) / step.held).round();
     if !nearest.is_finite() || nearest.abs() >= 2f64.powi(53) {
         return true;
     }
@@ -357,12 +387,13 @@ fn on_fractional_step(v: f32, step: (f64, f64), base: (f64, f64)) -> bool {
     let offsets = std::iter::once(0).chain((1..=span).flat_map(|d| [-d, d]));
     offsets.into_iter().any(|offset: i32| {
         let k = nearest + f64::from(offset);
-        let product = k * step;
-        let product_low = k.mul_add(step, -product);
-        let (sum, sum_low) = two_sum(base, product);
+        let product = k * step.held;
+        let product_low = k.mul_add(step.held, -product);
+        let (sum, sum_low) = two_sum(base.held, product);
         let (gap, gap_low) = two_sum(sum, -at);
-        let from_v = gap + (gap_low + sum_low + product_low);
-        let slack = base_slack + k.abs() * step_slack;
+        let left_out = base.left_out + k * step.left_out;
+        let from_v = gap + (gap_low + sum_low + product_low + left_out);
+        let slack = base.undecided + k.abs() * step.undecided;
         let (low, high) = (-(below + slack), above + slack);
         if takes_ties {
             from_v >= low && from_v <= high
@@ -1775,20 +1806,15 @@ mod tests {
     /// Nothing is undecided there: the min is whole and no step is
     /// taken. Where the rails do leave the tie undecided (min 0.5 and
     /// step 16777216.5 reach 16777217 only as nearly as their doubles
-    /// say), both neighbours stay on the step. An integer min its
-    /// double cannot hold is undecided by that much too: 2^62 + 2^38 + 1
-    /// lies just above a tie, is written as the odd float32 above it,
-    /// and that float32 is on the step.
+    /// say), both neighbours stay on the step.
     #[test]
     fn a_fractional_float32_step_leaves_a_tie_to_the_even_neighbour() {
         let c = |j: &str| serde_json::from_str::<FieldConstraints>(j).unwrap();
         let even = |v: f32| v.to_bits() & 1 == 0;
         assert!(even(16777216.0) && !even(16777218.0) && even(16777220.0));
         assert!(even(33554432.0) && !even(33554436.0));
-        let above_tie = 2f32.powi(62) + 2f32.powi(39);
-        assert!(!even(above_tie));
         // Rails, the values on their step, the values off it.
-        let cases: [(&str, &[f32], &[f32]); 5] = [
+        let cases: [(&str, &[f32], &[f32]); 4] = [
             (
                 r#"{"min": 16777217, "step": 33554432.5}"#,
                 &[16777216.0],
@@ -1808,11 +1834,6 @@ mod tests {
                 r#"{"min": 0.5, "step": 16777216.5}"#,
                 &[16777216.0, 16777218.0, 0.5],
                 &[16777220.0, 1.0],
-            ),
-            (
-                r#"{"min": 4611686293305294849, "step": 4503599627370495.5}"#,
-                &[above_tie],
-                &[2f32.powi(62) + 2f32.powi(40)],
             ),
         ];
         let mut wrong = Vec::new();
@@ -1845,9 +1866,14 @@ mod tests {
     /// off stays outside.
     #[test]
     fn a_fractional_step_tie_goes_to_the_even_float32_at_either_end() {
-        let step = (33554432.5, 0.0);
-        let exactly = |base: f64, v: f32| on_fractional_step(v, step, (base, 0.0));
-        let nearly = |base: f64, v: f32| on_fractional_step(v, step, (base, 1e-9));
+        let rail = |held: f64, undecided: f64| HeldRail {
+            held,
+            left_out: 0.0,
+            undecided,
+        };
+        let step = rail(33554432.5, 0.0);
+        let exactly = |base: f64, v: f32| on_fractional_step(v, step, rail(base, 0.0));
+        let nearly = |base: f64, v: f32| on_fractional_step(v, step, rail(base, 1e-9));
         // The tie, the float32 that takes it, the one that does not.
         let ties: [(f64, f32, f32); 4] = [
             (16777217.0, 16777216.0, 16777218.0),
@@ -1866,6 +1892,80 @@ mod tests {
             let beyond = odd + (odd - even);
             assert!(!nearly(tie, beyond), "{beyond} is not near {tie}");
         }
+    }
+
+    /// @test An integer rail past 2^53 keeps its last digits for a
+    /// float32, though no double holds them. M = 2^62 + 2^38 is the tie
+    /// between the float32s 2^62 (even) and 2^62 + 2^39 (odd), and the
+    /// double nearest M - 1, M and M + 1 alike. Under a step with a
+    /// fraction too large to bring another on-step value near, a min
+    /// of M - 1 is written as the lower float32, M as the lower (the
+    /// tie, to the even one) and M + 1 as the upper: that float32 is
+    /// on its step and the other, and the next float32 up, are refused.
+    /// The same below zero. The min, max and allowed rails round the
+    /// integer itself the same way: min M + 1 refuses 2^62, max M + 1
+    /// takes 2^62 + 2^39, and an allowed M + 1 is that float32 alone. A
+    /// step that long keeps its digits too: from -0.5, a step of M + 1
+    /// reaches the upper float32 and a step of M - 1 the lower.
+    #[test]
+    fn a_float32_meets_an_integer_rail_exactly_past_what_a_double_holds() {
+        let c = |j: String| serde_json::from_str::<FieldConstraints>(&j).unwrap();
+        const M: i64 = (1 << 62) + (1 << 38);
+        assert_eq!((M - 1) as f64, M as f64);
+        assert_eq!((M + 1) as f64, M as f64);
+        let lower = 2f32.powi(62);
+        let upper = f32::from_bits(lower.to_bits() + 1);
+        let next = f32::from_bits(lower.to_bits() + 2);
+        assert_eq!((lower.to_bits() & 1, upper.to_bits() & 1), (0, 1));
+        assert_eq!(f64::from(lower) + f64::from(upper), 2.0 * M as f64);
+
+        let mut wrong = Vec::new();
+        let mut expect = |rails: String, v: f32, inside: bool| {
+            if c(rails.clone()).check_single(v).is_ok() != inside {
+                wrong.push(format!("{rails} {v:e}: expected inside {inside}"));
+            }
+        };
+        // The min, and which of the two float32s it is written as. The
+        // step rule is asked on its own as well, since the min rule
+        // refuses some of these first.
+        let step = serde_json::Number::from_f64(4503599627370495.5).unwrap();
+        let mut off_step = Vec::new();
+        for (min, written) in [(M - 1, lower), (M, lower), (M + 1, upper)] {
+            for sign in [1i64, -1] {
+                let rails = format!(r#"{{"min": {}, "step": {step}}}"#, sign * min);
+                let base = serde_json::Number::from(sign * min);
+                for v in [lower, upper, next] {
+                    expect(rails.clone(), sign as f32 * v, v == written);
+                    if on_single_step(sign as f32 * v, &step, &base) != Some(v == written) {
+                        off_step.push(format!(
+                            "{base} {v:e}: step rule, expected {}",
+                            v == written
+                        ));
+                    }
+                }
+            }
+        }
+        // The same for a step too long for its double: from -0.5, one
+        // step of M + 1 lands above the tie and one of M - 1 below it.
+        for (step, written) in [(M - 1, lower), (M + 1, upper)] {
+            let rails = format!(r#"{{"min": -0.5, "step": {step}}}"#);
+            for v in [lower, upper, next] {
+                expect(rails.clone(), v, v == written);
+            }
+            expect(rails, -0.5, true);
+        }
+        for sign in [1i64, -1] {
+            let (m, s) = (sign * (M + 1), sign as f32);
+            // Below zero the two float32s swap sides of the rail.
+            expect(format!(r#"{{"min": {m}}}"#), s * lower, sign < 0);
+            expect(format!(r#"{{"min": {m}}}"#), s * upper, true);
+            expect(format!(r#"{{"max": {m}}}"#), s * upper, true);
+            expect(format!(r#"{{"max": {m}}}"#), s * next, sign < 0);
+            expect(format!(r#"{{"allowed": [{m}]}}"#), s * upper, true);
+            expect(format!(r#"{{"allowed": [{m}]}}"#), s * lower, false);
+        }
+        wrong.extend(off_step);
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// @test An integer meets its rails exactly, past where an f64 is
