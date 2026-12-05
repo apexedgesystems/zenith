@@ -192,7 +192,28 @@ fn on_single_step(v: f32, step: &serde_json::Number, base: &serde_json::Number) 
         (SingleRail::Whole(_, step), SingleRail::Whole(below_zero, base)) => {
             Some(on_whole_step(v, step, base, below_zero))
         }
-        _ => Some(on_fractional_step(v, step_f, base_f)),
+        _ => Some(on_fractional_step(
+            v,
+            (step_f, undecided(step, step_f)),
+            (base_f, undecided(base, base_f)),
+        )),
+    }
+}
+
+/// How far a rail may lie from the double holding it (`held`): half a
+/// unit in that double's last place when the rail has a fraction, since
+/// it was written in decimal, or is an integer the double cannot hold;
+/// nothing when the double is the rail exactly.
+fn undecided(rail: &serde_json::Number, held: f64) -> f64 {
+    let exact = match (rail.as_i64(), rail.as_u64()) {
+        (Some(r), _) => held as i128 == i128::from(r),
+        (_, Some(r)) => held as i128 == i128::from(r),
+        _ => held.fract() == 0.0,
+    };
+    if exact {
+        0.0
+    } else {
+        (held.abs().next_up() - held.abs()) / 2.0
     }
 }
 
@@ -293,12 +314,21 @@ fn on_whole_step(v: f32, step: u128, base: u128, base_below_zero: bool) -> bool 
     ahead <= last - first
 }
 
-/// [`on_single_step`] when a rail has a fraction. Each candidate
-/// `base + k * step` is formed with its rounding error kept (the
-/// product's by a fused multiply, each sum's by the two-sum identity),
-/// so its distance from `v` is not lost to cancellation. The slack is
-/// what the rails' own doubles leave undecided: half a unit in the last
-/// place of each rail that has a fraction, the step's taken `k` times.
+/// [`on_single_step`] when a rail has a fraction; the step and the base
+/// each come as (the double holding it, what [`undecided`] makes of
+/// it). Each candidate `base + k * step` is formed with its rounding
+/// error kept (the product's by a fused multiply, each sum's by the
+/// two-sum identity), so its distance from `v` is not lost to
+/// cancellation. The slack is what the rails' own doubles leave
+/// undecided: the base's, and the step's taken `k` times.
+///
+/// The reals that round to `v` end at the points halfway to its
+/// neighbours, and such a tie goes to the float32 whose last bit is
+/// even. So the ends count for an even `v` and not for an odd one, here
+/// as in [`on_whole_step`], with the slack added outside them: an
+/// on-step value known exactly to sit on an odd `v`'s tie is written as
+/// the neighbour, and `v` is off its step; one the rails leave
+/// undecided there may lie inside, and `v` is on it.
 ///
 /// Past 2^53 steps every value is on its step, for one of two reasons.
 /// A step with a fraction has half a step of slack or more by then, so
@@ -307,26 +337,20 @@ fn on_whole_step(v: f32, step: u128, base: u128, base_below_zero: bool) -> bool 
 /// 2^52, so `v` is 2^52 steps from zero or more and reaches across
 /// more than one step whatever the base. Two whole rails never come
 /// here.
-fn on_fractional_step(v: f32, step: f64, base: f64) -> bool {
+fn on_fractional_step(v: f32, step: (f64, f64), base: (f64, f64)) -> bool {
+    let ((step, step_slack), (base, base_slack)) = (step, base);
     let at = f64::from(v);
     let nearest = ((at - base) / step).round();
     if !nearest.is_finite() || nearest.abs() >= 2f64.powi(53) {
         return true;
     }
-    let undecided = |rail: f64| {
-        if rail.fract() == 0.0 {
-            0.0
-        } else {
-            (rail.abs().next_up() - rail.abs()) / 2.0
-        }
-    };
-    let (base_slack, step_slack) = (undecided(base), undecided(step));
     let two_sum = |a: f64, b: f64| {
         let sum = a + b;
         let b_part = sum - a;
         (sum, (a - (sum - b_part)) + (b - b_part))
     };
     let (below, above) = single_reach(v);
+    let takes_ties = v.to_bits() & 1 == 0;
     // The quotient above is rounded; its whole number of steps is right
     // to within one while it is small against 2^53, a few beyond that.
     let span: i32 = if nearest.abs() < 2f64.powi(49) { 1 } else { 4 };
@@ -339,7 +363,12 @@ fn on_fractional_step(v: f32, step: f64, base: f64) -> bool {
         let (gap, gap_low) = two_sum(sum, -at);
         let from_v = gap + (gap_low + sum_low + product_low);
         let slack = base_slack + k.abs() * step_slack;
-        from_v >= -(below + slack) && from_v <= above + slack
+        let (low, high) = (-(below + slack), above + slack);
+        if takes_ties {
+            from_v >= low && from_v <= high
+        } else {
+            from_v > low && from_v < high
+        }
     })
 }
 
@@ -1733,6 +1762,110 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// @test A step with a fraction leaves a tie to the even float32,
+    /// as a whole step does. With min 16777217 and step 33554432.5 the
+    /// only on-step value near is the min itself, halfway between the
+    /// float32s 16777216 (last bit even) and 16777218 (odd): written to
+    /// a float32 it becomes 16777216, so that is on its step and
+    /// 16777218 is not, though the min lies no further from it. The
+    /// same holds below zero (min -16777219, between -16777220, even,
+    /// and -16777218) and where float32s lie four apart (min 33554434).
+    /// Nothing is undecided there: the min is whole and no step is
+    /// taken. Where the rails do leave the tie undecided (min 0.5 and
+    /// step 16777216.5 reach 16777217 only as nearly as their doubles
+    /// say), both neighbours stay on the step. An integer min its
+    /// double cannot hold is undecided by that much too: 2^62 + 2^38 + 1
+    /// lies just above a tie, is written as the odd float32 above it,
+    /// and that float32 is on the step.
+    #[test]
+    fn a_fractional_float32_step_leaves_a_tie_to_the_even_neighbour() {
+        let c = |j: &str| serde_json::from_str::<FieldConstraints>(j).unwrap();
+        let even = |v: f32| v.to_bits() & 1 == 0;
+        assert!(even(16777216.0) && !even(16777218.0) && even(16777220.0));
+        assert!(even(33554432.0) && !even(33554436.0));
+        let above_tie = 2f32.powi(62) + 2f32.powi(39);
+        assert!(!even(above_tie));
+        // Rails, the values on their step, the values off it.
+        let cases: [(&str, &[f32], &[f32]); 5] = [
+            (
+                r#"{"min": 16777217, "step": 33554432.5}"#,
+                &[16777216.0],
+                &[16777218.0, 16777220.0],
+            ),
+            (
+                r#"{"min": -16777219, "step": 33554432.5}"#,
+                &[-16777220.0],
+                &[-16777218.0, -16777216.0],
+            ),
+            (
+                r#"{"min": 33554434, "step": 1000000000.5}"#,
+                &[33554432.0],
+                &[33554436.0, 33554440.0],
+            ),
+            (
+                r#"{"min": 0.5, "step": 16777216.5}"#,
+                &[16777216.0, 16777218.0, 0.5],
+                &[16777220.0, 1.0],
+            ),
+            (
+                r#"{"min": 4611686293305294849, "step": 4503599627370495.5}"#,
+                &[above_tie],
+                &[2f32.powi(62) + 2f32.powi(40)],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (rails, on, off) in cases {
+            let checked = c(rails);
+            for &v in on {
+                if let Err(reason) = checked.check_single(v) {
+                    wrong.push(format!("{rails} {v}: refused: {reason}"));
+                }
+            }
+            for &v in off {
+                match checked.check_single(v) {
+                    Err(reason) if reason.contains("not on step") => {}
+                    other => wrong.push(format!("{rails} {v}: not off its step: {other:?}")),
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// @test The tie rule of a step with a fraction, at each end of a
+    /// float32's reach, either side of zero, for an even and an odd
+    /// float32: eight cases, asked of the helper itself because a min
+    /// above an odd float32 refuses it before its step is looked at.
+    /// 16777217 is the tie between 16777216 (even) and 16777218 (odd),
+    /// 16777219 the tie between 16777218 and 16777220 (even). With
+    /// nothing undecided the even float32 takes the tie at either end
+    /// and the odd one takes neither; with the base undecided by any
+    /// amount the odd one takes both, and a value one float32 further
+    /// off stays outside.
+    #[test]
+    fn a_fractional_step_tie_goes_to_the_even_float32_at_either_end() {
+        let step = (33554432.5, 0.0);
+        let exactly = |base: f64, v: f32| on_fractional_step(v, step, (base, 0.0));
+        let nearly = |base: f64, v: f32| on_fractional_step(v, step, (base, 1e-9));
+        // The tie, the float32 that takes it, the one that does not.
+        let ties: [(f64, f32, f32); 4] = [
+            (16777217.0, 16777216.0, 16777218.0),
+            (16777219.0, 16777220.0, 16777218.0),
+            (-16777217.0, -16777216.0, -16777218.0),
+            (-16777219.0, -16777220.0, -16777218.0),
+        ];
+        for (tie, even, odd) in ties {
+            assert_eq!(even.to_bits() & 1, 0, "{even}");
+            assert_eq!(odd.to_bits() & 1, 1, "{odd}");
+            assert_eq!(tie as f32, even, "{tie} is written as {even}");
+            assert!(exactly(tie, even), "{even} takes the tie at {tie}");
+            assert!(!exactly(tie, odd), "{odd} leaves the tie at {tie}");
+            assert!(nearly(tie, even), "{even} with {tie} undecided");
+            assert!(nearly(tie, odd), "{odd} with {tie} undecided");
+            let beyond = odd + (odd - even);
+            assert!(!nearly(tie, beyond), "{beyond} is not near {tie}");
+        }
     }
 
     /// @test An integer meets its rails exactly, past where an f64 is

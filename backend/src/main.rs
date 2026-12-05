@@ -7864,7 +7864,10 @@ mod tests {
     /// 0.1 from min -0.3. The float32 one step past each rail, and a
     /// value off its step or out of its set, is outside: zero among
     /// them on a step of 3 from min -10^16, whose on-step values there
-    /// are -1 and 2, and from min -2^127, where they are -2 and 1.
+    /// are -1 and 2, and from min -2^127, where they are -2 and 1. A
+    /// min of 16777217 under a step with a fraction is a tie between
+    /// two float32s: 16777216, the even one, is inside and 16777218 is
+    /// not.
     #[test]
     fn a_float32_gets_one_verdict_in_every_form() {
         // The float32 one step above, and below, a positive value.
@@ -7956,6 +7959,14 @@ mod tests {
                     (1.0, "1".into(), true),
                     (-2.0, "-2".into(), true),
                     (0.0, "0".into(), false),
+                ],
+            ),
+            (
+                json!({ "min": 16777217, "step": 33554432.5 }),
+                16777216.0,
+                vec![
+                    (16777216.0, "16777216".into(), true),
+                    (16777218.0, "16777218".into(), false),
                 ],
             ),
         ];
