@@ -164,7 +164,10 @@ architecture review; work before that is the v0.0.1 tag.
 - A float32 tunable entered at one of its rails passes them again on an
   unedited Apply: the rails compare a float32 with each rail as a
   float32, so 0.1 under max 0.1, 0.7 over min 0.7 and 1000.1 on a step
-  of 0.1 still pass once written and read back.
+  of 0.1 still pass once written and read back. A float32's step is
+  placed exactly when it and the min it counts from are whole numbers;
+  where either is at or past 2^128, beyond any float32, the update is
+  refused saying so.
   ([#70](https://github.com/apexedgesystems/zenith/pull/70))
 - An unedited Tunables Apply writes every field back byte for byte,
   whatever its type: a double, which the server could read back a unit
