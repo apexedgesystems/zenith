@@ -112,9 +112,11 @@ impl FieldConstraints {
 
     /// Check one float32 value against the rails in float32 terms: the
     /// value as it is written, against each rail as a float32 holds it
-    /// (the float32 nearest the rail: nearest the integer itself for a
-    /// rail written as one, however long, and nearest the double the
-    /// dictionary's reader gives for a rail written any other way). A
+    /// (the float32 nearest the rail: nearest the integer itself where
+    /// the dictionary's reader keeps the rail as a 64-bit integer, and
+    /// nearest the reader's double otherwise, which covers a rail
+    /// written with a fraction or an exponent and an integer too long
+    /// for 64 bits). A
     /// number, the hex of the bytes it is written as and the number a
     /// read gives those bytes are one float32, so they get one verdict,
     /// and a value equal to a rail as written lies inside it: 0.1 under
@@ -344,14 +346,17 @@ fn on_whole_step(v: f32, step: u128, base: u128, base_below_zero: bool) -> bool 
 }
 
 /// [`on_single_step`] when a rail has a fraction. Each candidate
-/// `base + k * step` is formed with its rounding error kept (the
-/// product's by a fused multiply, each sum's by the two-sum identity),
-/// so its distance from `v` is not lost to cancellation. An integer
-/// rail too long for its double comes with what the double left out
-/// ([`HeldRail`]), which joins the sum: the rail counts as the integer
-/// it is. The slack is only what is not known, how far a rail written
-/// with a fraction lies from its double: the base's, and the step's
-/// taken `k` times.
+/// `base + k * step` is compared with each end of the float32's reach
+/// without being rounded first: the candidate's distance from the end
+/// is a sum of doubles (the base, the step's product with its rounding
+/// error from a fused multiply, the value, the reach, the slack), and
+/// [`sum_sign`] gives that sum's sign exactly. So a part far below the
+/// last place of the rest still decides: 2^-20 beside 2^38 puts the
+/// candidate past a tie, not on it. An integer rail too long for its
+/// double comes with what the double left out ([`HeldRail`]), which
+/// joins the sum: the rail counts as the integer it is. The slack is
+/// only what is not known, how far a rail written with a fraction lies
+/// from its double: the base's, and the step's taken `k` times.
 ///
 /// The reals that round to `v` end at the points halfway to its
 /// neighbours, and such a tie goes to the float32 whose last bit is
@@ -369,16 +374,12 @@ fn on_whole_step(v: f32, step: u128, base: u128, base_below_zero: bool) -> bool 
 /// more than one step whatever the base. Two whole rails never come
 /// here.
 fn on_fractional_step(v: f32, step: HeldRail, base: HeldRail) -> bool {
+    use std::cmp::Ordering;
     let at = f64::from(v);
     let nearest = ((at - base.held) / step.held).round();
     if !nearest.is_finite() || nearest.abs() >= 2f64.powi(53) {
         return true;
     }
-    let two_sum = |a: f64, b: f64| {
-        let sum = a + b;
-        let b_part = sum - a;
-        (sum, (a - (sum - b_part)) + (b - b_part))
-    };
     let (below, above) = single_reach(v);
     let takes_ties = v.to_bits() & 1 == 0;
     // The quotient above is rounded; its whole number of steps is right
@@ -387,20 +388,63 @@ fn on_fractional_step(v: f32, step: HeldRail, base: HeldRail) -> bool {
     let offsets = std::iter::once(0).chain((1..=span).flat_map(|d| [-d, d]));
     offsets.into_iter().any(|offset: i32| {
         let k = nearest + f64::from(offset);
+        // `k * step`, exactly, as each product and what its rounding
+        // dropped: of the step's double, and of what that double left
+        // out of an integer step.
         let product = k * step.held;
         let product_low = k.mul_add(step.held, -product);
-        let (sum, sum_low) = two_sum(base.held, product);
-        let (gap, gap_low) = two_sum(sum, -at);
-        let left_out = base.left_out + k * step.left_out;
-        let from_v = gap + (gap_low + sum_low + product_low + left_out);
+        let extra = k * step.left_out;
+        let extra_low = k.mul_add(step.left_out, -extra);
         let slack = base.undecided + k.abs() * step.undecided;
-        let (low, high) = (-(below + slack), above + slack);
+        // The candidate less `v`, then less each end of the reach.
+        let from_v = [
+            base.held,
+            base.left_out,
+            product,
+            product_low,
+            extra,
+            extra_low,
+            -at,
+        ];
+        let past = |end: f64, slack: f64| {
+            let mut terms = [0.0; 9];
+            terms[..7].copy_from_slice(&from_v);
+            (terms[7], terms[8]) = (end, slack);
+            sum_sign(terms)
+        };
         if takes_ties {
-            from_v >= low && from_v <= high
+            past(below, slack) != Ordering::Less && past(-above, -slack) != Ordering::Greater
         } else {
-            from_v > low && from_v < high
+            past(below, slack) == Ordering::Greater && past(-above, -slack) == Ordering::Less
         }
     })
+}
+
+/// The sign of a sum of doubles, exactly. Each term is added into a
+/// list of parts that do not overlap, smallest first: an addition's
+/// rounding error is kept as a part of its own (the two-sum identity),
+/// so the parts always sum to the terms taken so far, and the largest
+/// part that is not zero has the sign of the whole. No term or partial
+/// sum may overflow; the float32 step test stays far below that.
+fn sum_sign<const N: usize>(terms: [f64; N]) -> std::cmp::Ordering {
+    let two_sum = |a: f64, b: f64| {
+        let sum = a + b;
+        let b_part = sum - a;
+        (sum, (a - (sum - b_part)) + (b - b_part))
+    };
+    let mut parts = [0.0; N];
+    // A zero term adds nothing and is passed over; most sums here have
+    // several (an integer rail's left-out part is rarely there).
+    let counted = terms.into_iter().filter(|term| *term != 0.0);
+    for (held, term) in counted.enumerate() {
+        let mut carry = term;
+        for part in &mut parts[..held] {
+            (carry, *part) = two_sum(carry, *part);
+        }
+        parts[held] = carry;
+    }
+    let largest = parts.iter().rev().find(|part| **part != 0.0);
+    largest.map_or(std::cmp::Ordering::Equal, |part| part.total_cmp(&0.0))
 }
 
 /// The float step rule: `v` lies a whole number of steps from `base`,
@@ -1966,6 +2010,108 @@ mod tests {
         }
         wrong.extend(off_step);
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// @test The step test keeps every part of an on-step value up to
+    /// the comparison with the ends of the float32's reach. M = 2^62 +
+    /// 2^38 is the tie between the float32s 2^62 (even) and 2^62 + 2^39
+    /// (odd). From a min of 2^-20, one step of M lands 2^-20 above the
+    /// tie, far more than the min's own doubt (2^-73) and far less than
+    /// a double at that size shows (2^38 + 2^-20 reads as 2^38): the
+    /// on-step value is written as the upper float32, which is on its
+    /// step, and the lower is not. From -2^-20 it is the other way
+    /// round. Below zero the step rule alone is asked, since the min
+    /// refuses those values first. A step of M + 1, one more than its
+    /// double holds, lands above the tie from -2^-20, and from
+    /// -1 + 2^-20, where the 1 its double left out cancels the min's
+    /// and leaves 2^-20.
+    #[test]
+    fn a_float32_step_keeps_a_small_remainder_to_the_end() {
+        const M: i64 = (1 << 62) + (1 << 38);
+        let tiny = 2f64.powi(-20);
+        assert_eq!(format!("{tiny}"), "0.00000095367431640625");
+        let lower = 2f32.powi(62);
+        let upper = f32::from_bits(lower.to_bits() + 1);
+        let next = f32::from_bits(lower.to_bits() + 2);
+        assert_eq!(f64::from(lower) + f64::from(upper), 2.0 * M as f64);
+        // The min, the step, the value, then whether the step rule
+        // takes it and whether the whole check does.
+        let rows: [(f64, i64, f32, bool, bool); 16] = [
+            (tiny, M, lower, false, false),
+            (tiny, M, upper, true, true),
+            (tiny, M, next, false, false),
+            (tiny, M, -lower, true, false),
+            (tiny, M, -upper, false, false),
+            (tiny, M, -next, false, false),
+            (-tiny, M, lower, true, true),
+            (-tiny, M, upper, false, false),
+            (-tiny, M, next, false, false),
+            (-tiny, M, -lower, false, false),
+            (-tiny, M, -upper, true, false),
+            (-tiny, M, -next, false, false),
+            (-tiny, M + 1, lower, false, false),
+            (-tiny, M + 1, upper, true, true),
+            (-1.0 + tiny, M + 1, lower, false, false),
+            (-1.0 + tiny, M + 1, upper, true, true),
+        ];
+        let mut wrong = Vec::new();
+        for (min, step, v, on_step, inside) in rows {
+            let base = serde_json::Number::from_f64(min).unwrap();
+            let rails: FieldConstraints =
+                serde_json::from_str(&format!(r#"{{"min": {base}, "step": {step}}}"#)).unwrap();
+            assert_eq!(
+                rails.min,
+                Some(base.clone()),
+                "the min reads back as written"
+            );
+            let step = serde_json::Number::from(step);
+            if on_single_step(v, &step, &base) != Some(on_step) {
+                wrong.push(format!(
+                    "min {base} step {step} {v:e}: step rule, expected {on_step}"
+                ));
+            }
+            if rails.check_single(v).is_ok() != inside {
+                wrong.push(format!(
+                    "min {base} step {step} {v:e}: check, expected {inside}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// @test The sign of a sum of doubles is exact where adding them in
+    /// order is not: a part below the last place of the rest decides
+    /// (2^38 + 2^-20 - 2^38 is above zero, in any order), terms that
+    /// cancel leave zero, a single low bit survives a cancellation at
+    /// the top of the range, and the sign follows the largest part left
+    /// whatever the order the terms come in.
+    #[test]
+    fn the_sign_of_a_sum_is_exact() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let (big, tiny) = (2f64.powi(38), 2f64.powi(-20));
+        assert_eq!(big + tiny - big, 0.0, "plain addition loses the tiny part");
+        assert_eq!(sum_sign([big, tiny, -big]), Greater);
+        assert_eq!(sum_sign([tiny, big, -big]), Greater);
+        assert_eq!(sum_sign([-big, big, -tiny]), Less);
+        assert_eq!(sum_sign([big, -tiny, -big]), Less);
+        assert_eq!(sum_sign([big, tiny, -big, -tiny]), Equal);
+        assert_eq!(sum_sign([0.0, -0.0, 0.0]), Equal);
+        assert_eq!(sum_sign::<0>([]), Equal);
+        let top = 2f64.powi(127);
+        let least = f64::from_bits(1);
+        assert_eq!(sum_sign([top, -1.0, least, 1.0, -top]), Greater);
+        assert_eq!(sum_sign([top, -1.0, -least, 1.0, -top]), Less);
+        assert_eq!(sum_sign([top, 0.1, 0.2, -0.3, -top]), Greater);
+        assert_eq!(0.1 + 0.2 - 0.3, 5.551115123125783e-17);
+        // Nine terms, the count the step test uses, in a few orders.
+        let nine = [top, tiny, -1.5, big, least, -big, 1.5, -tiny, -top];
+        for turn in 0..9 {
+            let mut turned = nine;
+            turned.rotate_left(turn);
+            assert_eq!(sum_sign(turned), Greater, "turned by {turn}");
+            turned.reverse();
+            assert_eq!(sum_sign(turned), Greater, "turned by {turn}, reversed");
+        }
     }
 
     /// @test An integer meets its rails exactly, past where an f64 is

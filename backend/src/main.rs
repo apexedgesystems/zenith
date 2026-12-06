@@ -7869,7 +7869,8 @@ mod tests {
     /// two float32s: 16777216, the even one, is inside and 16777218 is
     /// not. An integer min one above the tie 2^62 + 2^38, which no
     /// double tells from the tie, is written as the float32 above it:
-    /// that one is inside and 2^62 is not.
+    /// that one is inside and 2^62 is not. One step of that tie from a
+    /// min of 2^-20 lands 2^-20 above it, with the same verdicts.
     #[test]
     fn a_float32_gets_one_verdict_in_every_form() {
         // The float32 one step above, and below, a positive value.
@@ -7973,6 +7974,14 @@ mod tests {
             ),
             (
                 json!({ "min": 4611686293305294849i64, "step": 4503599627370495.5 }),
+                4611686568183201792.0,
+                vec![
+                    (4611686568183201792.0, "4611686568183201792".into(), true),
+                    (4611686018427387904.0, "4611686018427387904".into(), false),
+                ],
+            ),
+            (
+                json!({ "min": 0.00000095367431640625, "step": 4611686293305294848i64 }),
                 4611686568183201792.0,
                 vec![
                     (4611686568183201792.0, "4611686568183201792".into(), true),
