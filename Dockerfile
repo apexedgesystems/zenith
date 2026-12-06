@@ -46,7 +46,7 @@ RUN npm run build
 # ------------------------------------------------------------------------------
 # Stage 3: Runtime root
 # ------------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime-root
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime-root
 
 # The server runs as the zenith account, uid and gid 10001: fixed numbers,
 # so the host can give it a bind-mounted data directory or a device node
