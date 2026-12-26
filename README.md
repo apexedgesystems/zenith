@@ -361,7 +361,7 @@ make run
 | `make stop`          | Stop the running container                                                                                      |
 | `make dev`           | Build + run in foreground (logs to stdout)                                                                      |
 | `make test`          | Run **both** backend and frontend test suites                                                                   |
-| `make test-backend`  | Backend only: the library's and the server's tests (currently 215 + 32)                                         |
+| `make test-backend`  | Backend only: the library's and the server's tests (currently 215 + 33)                                         |
 | `make test-frontend` | Frontend only: `vitest run` (currently 157 tests)                                                               |
 | `make coverage`      | Both suites once, instrumented; per-file tables and reports in `coverage/` (see docs/TESTING.md)                |
 | `make bench`         | Run criterion benches (`protocol`, `storage`, `decoder`)                                                        |

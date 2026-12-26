@@ -5996,6 +5996,38 @@ mod tests {
         );
     }
 
+    /* ---- Request bodies ---- */
+
+    /// @test A JSON body cannot nest past the reader's depth limit by
+    /// wrapping its brackets in the reader's own raw-value marker,
+    /// layer inside layer: the body is refused and nothing is stored.
+    /// Read without that refusal, such a body recursed once per
+    /// bracket and overflowed the stack, and with auth off any client
+    /// can send one.
+    #[tokio::test]
+    async fn a_body_built_to_overflow_the_json_reader_is_refused() {
+        let server = Server::new(APEX_TARGET);
+        let mut nested = "1".to_string();
+        for _ in 0..150 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        let (status, body) = server
+            .call(
+                axum::http::Request::put("/api/prefs/global/layout/main")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(nested))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("unsupported nesting"), "{body}");
+        let (status, _) = server.get("/api/prefs/global/layout/main").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
     /* ---- Connect admission and shutdown ---- */
 
     /// A context whose waker does nothing: the admission tests poll a
