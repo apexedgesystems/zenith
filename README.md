@@ -152,7 +152,7 @@ ELF ident) decode correctly with zero configuration.
 | Frontend      | React 19, TypeScript strict, Canvas API                                                    |
 | Storage       | SQLite (WAL mode) with read connection pool (1 writer + N readers)                         |
 | Protocol      | APROTO over TCP + SLIP framing                                                             |
-| Tests         | `cargo test --lib --bins` (215 + 32 tests) + Vitest with React Testing Library (157 tests) |
+| Tests         | `cargo test --lib --bins` (215 + 33 tests) + Vitest with React Testing Library (157 tests) |
 | Benches       | criterion + pprof flamegraphs                                                              |
 | Auth          | Console sign-in with server-side sessions; JWT bearer tokens for API clients (default off) |
 | Rate limiting | Per-IP token bucket on POST endpoints (when auth is on)                                    |
@@ -576,7 +576,7 @@ POST   /api/telemetry/downsample                 # Last hour kept; older rows to
 # Operator Preferences (display policy; per target or global)
 GET    /api/prefs/{scope}/{kind}                 # scope: global | target:{id}
 GET    /api/prefs/{scope}/{kind}/{name}
-PUT    /api/prefs/{scope}/{kind}/{name}          # JSON value, 32KB cap
+PUT    /api/prefs/{scope}/{kind}/{name}          # JSON value; 32KB cap on the value as stored, checked after parsing
 DELETE /api/prefs/{scope}/{kind}/{name}
 
 # Telemetry Layouts

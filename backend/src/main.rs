@@ -5998,14 +5998,11 @@ mod tests {
 
     /* ---- Request bodies ---- */
 
-    /// @test A JSON body cannot nest past the reader's depth limit by
-    /// wrapping its brackets in the reader's own raw-value marker,
-    /// layer inside layer: the body is refused and nothing is stored.
-    /// Read without that refusal, such a body recursed once per
-    /// bracket and overflowed the stack, and with auth off any client
-    /// can send one.
+    /// @test The preferences route rejects nested raw-value markers
+    /// that could bypass the JSON depth limit, leaving the key absent.
     #[tokio::test]
     async fn a_body_built_to_overflow_the_json_reader_is_refused() {
+        const KEY: &str = "/api/prefs/global/layout/main";
         let server = Server::new(APEX_TARGET);
         let mut nested = "1".to_string();
         for _ in 0..150 {
@@ -6016,7 +6013,7 @@ mod tests {
         }
         let (status, body) = server
             .call(
-                axum::http::Request::put("/api/prefs/global/layout/main")
+                axum::http::Request::put(KEY)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(nested))
                     .unwrap(),
@@ -6024,7 +6021,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert!(body.contains("unsupported nesting"), "{body}");
-        let (status, _) = server.get("/api/prefs/global/layout/main").await;
+        let (status, _) = server.get(KEY).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 

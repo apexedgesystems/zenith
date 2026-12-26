@@ -138,15 +138,13 @@ architecture review; work before that is the v0.0.1 tag.
 
 ### Security
 
+- The preferences API rejects crafted JSON that could crash the server
+  through a stack overflow (RUSTSEC-2026-0650).
+  ([#84](https://github.com/apexedgesystems/zenith/pull/84))
 - Session ids are random 256-bit values in an HttpOnly, SameSite=Strict
   cookie; the database stores only their SHA-256.
 - Sign-in, refused sign-in (never under the typed text), sign-out,
   session expiry and session-ended socket closes are audited.
-- A JSON request body built to nest past the reader's depth limit no
-  longer overflows the stack and stops the server; it is refused with
-  422. With auth off, any client that could reach the API could send
-  one. serde_json moves from 1.0.151 to 1.0.157 (RUSTSEC-2026-0650).
-  ([#84](https://github.com/apexedgesystems/zenith/pull/84))
 
 ### Fixed
 
