@@ -12,7 +12,7 @@
 # versions. The tag and its index digest are one pin (dependabot
 # proposes updates: a new tag, or a rebuilt tag's digest); keep it in
 # step with the backend stage in ../Dockerfile.
-FROM rust:1.100-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
 
 # Install Node.js 26 -- keep in step with the frontend stage in
 # ../Dockerfile (node:26-bookworm-slim): the node that runs tests
