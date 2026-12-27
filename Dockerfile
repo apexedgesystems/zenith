@@ -20,7 +20,7 @@
 # Stage 1: Rust backend
 # ------------------------------------------------------------------------------
 # Pinned to match docker/dev.Dockerfile -- one toolchain everywhere.
-FROM rust:1.100-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS backend
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS backend
 
 WORKDIR /build
 # The committed lockfile is an input of the build: --locked refuses a
@@ -33,7 +33,7 @@ RUN cargo build --release --locked
 # ------------------------------------------------------------------------------
 # Stage 2: React frontend
 # ------------------------------------------------------------------------------
-FROM node:26-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1 AS frontend
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS frontend
 
 WORKDIR /build
 # npm ci installs exactly what the lockfile says or fails; no fallback.
@@ -46,7 +46,7 @@ RUN npm run build
 # ------------------------------------------------------------------------------
 # Stage 3: Runtime root
 # ------------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime-root
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime-root
 
 # The server runs as the zenith account, uid and gid 10001: fixed numbers,
 # so the host can give it a bind-mounted data directory or a device node
