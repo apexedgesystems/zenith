@@ -14,26 +14,35 @@ is needed. `make format`, `make format-check` and
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | `make test`              | Both suites                                                                                                                |
 | `make test-backend`      | The library's tests and the server binary's: `cargo test --lib --bins --locked`                                            |
-| `make test-frontend`     | `npm ci`, then Vitest with React Testing Library                                                                           |
+| `make test-frontend`     | Vitest with React Testing Library; installs the packages first when the lockfile or Node changed                           |
 | `make coverage`          | Both suites once, instrumented; reports under `coverage/backend` and `coverage/frontend`                                   |
 | `make coverage-backend`  | The backend half (cargo-llvm-cov, the dev image's pinned release)                                                          |
 | `make coverage-frontend` | The frontend half (Vitest's v8 provider)                                                                                   |
-| `make coverage-check`    | Coverage, failing a half under its line floor (`COVERAGE_BACKEND_MIN_LINE`, `..._FRONTEND_...`)                            |
+| `make coverage-check`    | Coverage, failing a half under its line floor (`COVERAGE_BACKEND_MIN_LINE` 82, `..._FRONTEND_...` 57); CI runs each half   |
 | `make coverage-summary`  | Each half's table as Markdown (CI's job summary); reads `coverage/`, writes nothing                                        |
 | `make coverage-clean`    | Remove the reports and the instrumented build (in the container, which owns them)                                          |
-| `make lint`              | clippy `--all-targets -D warnings`, then ESLint                                                                            |
+| `make lint`              | `lint-backend` (clippy `--all-targets -D warnings`), then `lint-frontend` (`tsc -b`, ESLint with no new warnings)          |
 | `make fmt-check`         | `cargo fmt -- --check` in the container, as CI runs it                                                                     |
 | `make format-check`      | Every pre-commit hook in check mode (Prettier, markdownlint, hadolint, shellcheck, actionlint, cargo fmt, ASCII, no TODOs) |
 | `make smoke-boot`        | Boot the built image and check what it serves and how it stops (below)                                                     |
 | `make secret-scan`       | gitleaks over the tree, and over `SECRET_SCAN_RANGE` commits (below)                                                       |
 | `make bench`             | The criterion benches: `protocol`, `storage`, `decoder`                                                                    |
+| `make lock-check`        | Fail when a build or install rewrote `Cargo.lock` or `package-lock.json` (host side: git)                                  |
+| `make verify`            | All of the above that CI runs, in one command; `make -k verify` runs every part                                            |
+| `make dev-image`         | Build the dev image, or find it unchanged; every target that runs in it does this first                                    |
 
 The backend has 215 library tests and 33 in the server binary
 (`main.rs`); the library's harness runs in about 2.2 s and the
 binary's in about a second. The frontend has 157 tests in 21 files and
-runs in about 4 s. `make test` takes about a minute, most of it
-`npm ci` and starting the containers. These are the figures at the
-time of writing; the harnesses print the current ones.
+runs in about 4 s. `make test` takes about a minute on a first run,
+most of it installing the frontend packages and starting the
+containers; the install is skipped while the lockfile is unchanged.
+These are the figures at the time of writing; the harnesses print the
+current ones.
+
+A test left on `.only` fails the frontend run, and a half whose line
+coverage falls under its floor fails `make coverage-check`: both guard
+against tests that silently stop running.
 
 ### Inside the dev container
 

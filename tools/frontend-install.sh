@@ -1,0 +1,20 @@
+#!/usr/bin/env sh
+# Install the frontend packages (npm ci) unless the last successful
+# install was made from these manifests on this Node. The Makefile's
+# frontend targets call it in the dev container.
+#
+# The record is a hash, not a file time: a git checkout changes times
+# and leaves content alone. It lives inside node_modules, which npm ci
+# removes before installing, so a failed install leaves no record.
+#
+#   tools/frontend-install.sh
+set -eu
+cd "$(dirname "$0")/../frontend"
+want="$(cat package.json package-lock.json | sha256sum | cut -d' ' -f1) node $(node --version)"
+stamp=node_modules/.zenith-install
+if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$want" ]; then
+  echo "frontend packages: current for this lockfile on node $(node --version)"
+  exit 0
+fi
+npm ci
+printf '%s\n' "$want" > "$stamp"

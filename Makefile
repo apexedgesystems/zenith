@@ -2,9 +2,9 @@
 # Zenith - Build System
 #
 # Build/run/test/coverage/lint targets run inside Docker (no local Rust/Node
-# required; lint is clippy and ESLint, fmt-check is cargo fmt, both in the
-# dev container). format and format-check run pre-commit on the host
-# (one-time setup: `make hooks`).
+# required; lint is clippy, the TypeScript type check and ESLint, fmt-check
+# is cargo fmt, all in the dev container). format and format-check run
+# pre-commit on the host (one-time setup: `make hooks`).
 #
 # Usage:
 #   make build          Build production Docker image
@@ -12,23 +12,27 @@
 #   make dev            Development mode (rebuild + run)
 #   make test           Run all tests
 #   make coverage       Run all tests instrumented; reports under coverage/
+#   make coverage-check The same, failing a half under its line floor (as CI does)
 #   make format         Auto-fix formatting via pre-commit
 #   make format-check   Check formatting: every pre-commit hook, check only
 #   make fmt-check      Check Rust formatting with cargo fmt (as CI does)
-#   make lint           Run clippy strict and ESLint
+#   make lint           Run clippy strict, the type check and ESLint
 #   make smoke-boot     Boot the built image and check what it serves
 #   make secret-scan    Scan the tree (and SECRET_SCAN_RANGE) for secrets
+#   make verify         Run everything the pull request checks run
 #   make hooks          Install git pre-commit hook
-#   make clean          Remove build artifacts
+#   make clean          Remove build output (not images, not data)
+#   make clean-data     Remove this checkout's containers and its data volume
 #   make help           Show all targets
 # ==============================================================================
 
-.PHONY: build build-clean run run-clean dev stop test test-backend test-frontend \
-	coverage coverage-backend coverage-frontend coverage-check coverage-summary \
-	coverage-clean smoke-boot secret-scan bench clean format format-check fmt-check \
-	lint hooks help
+.PHONY: build build-clean run run-clean dev stop dev-image test test-backend \
+	test-frontend coverage coverage-backend coverage-frontend coverage-check \
+	coverage-check-backend coverage-check-frontend coverage-summary \
+	coverage-clean version-check smoke-boot secret-scan bench clean clean-data \
+	format format-check fmt-check lint lint-backend lint-frontend lock-check \
+	verify hooks help
 
-IMAGE_NAME := zenith
 COMPOSE := docker compose
 
 # ------------------------------------------------------------------------------
@@ -74,18 +78,32 @@ dev: build
 # Testing and Quality
 # ------------------------------------------------------------------------------
 
+# Every target that runs in the dev container builds its image first. With
+# nothing changed the build is a cache lookup of about a second; after an
+# edit to docker/dev.Dockerfile, or a pull that changed it, it is the
+# rebuild that a plain `compose run` would never make, which would go on
+# using the image built before.
+
+## Build the dev image (docker/dev.Dockerfile), or find it unchanged
+dev-image:
+	@$(COMPOSE) build --quiet dev
+
+# The frontend targets install their packages through
+# tools/frontend-install.sh: npm ci, skipped when the last successful
+# install was made from the same manifests on the same Node.
+
 ## Run backend + frontend tests
 test: test-backend test-frontend
 
 ## Run backend unit tests, the library's and the server binary's
-test-backend:
+test-backend: dev-image
 	$(COMPOSE) run --rm -T dev bash -c \
 		'cd backend && CARGO_TARGET_DIR=target-test cargo test --lib --bins --locked'
 
 ## Run frontend unit tests (Vitest)
-test-frontend:
+test-frontend: dev-image
 	$(COMPOSE) run --rm -T dev bash -c \
-		'cd frontend && npm ci && npm run test'
+		'tools/frontend-install.sh && cd frontend && npm run test'
 
 # Coverage: each half's suite runs once, instrumented; a failing test fails
 # its target and leaves no report for that half. Reports land under
@@ -105,18 +123,21 @@ test-frontend:
 # owner and group only, so coverage-backend opens its report to every user:
 # the host and CI's upload step read it.
 #
-# coverage-check fails a half whose line coverage is under its floor. The
-# floors stay 0, report only, until the suites have settled; then each sits a
-# few points under a measured value and is only ever raised. `?=` takes a
-# per-run override: make coverage-check COVERAGE_BACKEND_MIN_LINE=<percent>
-COVERAGE_BACKEND_MIN_LINE  ?= 0
-COVERAGE_FRONTEND_MIN_LINE ?= 0
+# coverage-check fails a half whose line coverage is under its floor; CI
+# runs it, plain `make coverage` only reports. Each floor sits about a
+# point under the measured value (backend 83.4%, frontend 58.6%; hosted
+# runs of one tree differed by a single line) and is only ever raised, at
+# each release at the latest. A lost test module or a .skip left behind
+# moves a half by more than that. `?=` takes a per-run override:
+# make coverage-check COVERAGE_BACKEND_MIN_LINE=<percent>
+COVERAGE_BACKEND_MIN_LINE  ?= 82
+COVERAGE_FRONTEND_MIN_LINE ?= 57
 
 ## Run all tests instrumented; reports under coverage/backend and coverage/frontend
 coverage: coverage-backend coverage-frontend
 
 ## Measure backend coverage: the library's and the server binary's tests
-coverage-backend:
+coverage-backend: dev-image
 	$(COMPOSE) run --rm -T dev bash -c 'set -eo pipefail; cd backend; \
 		export CARGO_TARGET_DIR=target-cov; \
 		rm -rf ../coverage/backend; \
@@ -131,21 +152,25 @@ coverage-backend:
 			|| { echo "coverage-backend: line coverage is under the floor of $(COVERAGE_BACKEND_MIN_LINE)%" >&2; exit 1; })'
 
 ## Measure frontend coverage: every source file under frontend/src
-coverage-frontend:
+coverage-frontend: dev-image
 	$(COMPOSE) run --rm -T dev bash -c \
-		'rm -rf coverage/frontend && cd frontend && npm ci && npm run test -- --coverage \
+		'rm -rf coverage/frontend && tools/frontend-install.sh && cd frontend && npm run test -- --coverage \
 			$(if $(COVERAGE_GATE),--coverage.thresholds.lines=$(COVERAGE_FRONTEND_MIN_LINE))'
 
 ## Run coverage and fail a half under its line floor (COVERAGE_BACKEND_MIN_LINE,
-## COVERAGE_FRONTEND_MIN_LINE; 0, the default, only reports)
-coverage-check: COVERAGE_GATE := 1
+## COVERAGE_FRONTEND_MIN_LINE); coverage-check-backend and
+## coverage-check-frontend run one half
+coverage-check coverage-check-backend coverage-check-frontend: COVERAGE_GATE := 1
 coverage-check: coverage
+coverage-check-backend: coverage-backend
+coverage-check-frontend: coverage-frontend
 
 ## Print each half's coverage table as Markdown, for a CI job summary (host
-## side: reads coverage/, writes nothing)
+## side: reads coverage/, writes nothing); COVERAGE_HALVES names the halves
+COVERAGE_HALVES ?= backend frontend
 coverage-summary:
 	@echo '## Coverage'; \
-	for half in backend frontend; do \
+	for half in $(COVERAGE_HALVES); do \
 		echo; \
 		case $$half in \
 			backend) echo '### Backend: library and server binary tests (cargo llvm-cov)'; echo; \
@@ -162,7 +187,7 @@ coverage-summary:
 
 ## Remove the coverage reports and the instrumented build (in the dev
 ## container, which owns them)
-coverage-clean:
+coverage-clean: dev-image
 	$(COMPOSE) run --rm -T dev rm -rf coverage backend/target-cov
 
 ## Verify the declared version agrees everywhere (and with a tag:
@@ -243,9 +268,9 @@ ifneq ($(SECRET_SCAN_RANGE),)
 endif
 
 ## Run criterion benchmarks
-bench:
+bench: dev-image
 	$(COMPOSE) run --rm -T dev bash -c \
-		'cd backend && CARGO_TARGET_DIR=target-bench cargo bench --bench protocol --bench storage --bench decoder'
+		'cd backend && CARGO_TARGET_DIR=target-bench cargo bench --locked --bench protocol --bench storage --bench decoder'
 
 # ------------------------------------------------------------------------------
 # Formatting and Linting (pre-commit driven)
@@ -279,7 +304,7 @@ format-check:
 
 ## Check Rust formatting with cargo fmt in the dev container (the check CI
 ## runs; format-check runs it on the host among the other hooks)
-fmt-check:
+fmt-check: dev-image
 	$(COMPOSE) run --rm -T dev bash -c 'cd backend && cargo fmt -- --check'
 
 ## Install the git pre-commit hook so commits run formatters automatically
@@ -287,26 +312,58 @@ hooks:
 	pre-commit install
 	@echo "pre-commit hooks installed. Commits will now run formatters."
 
-## Lint code (Rust clippy with -D warnings, then ESLint; runs in Docker)
+## Lint code (lint-backend, then lint-frontend; runs in Docker)
 ##
 ## Not part of pre-commit by default because clippy can take 30s+ on a
-## cold cache. Run this manually before pushing or in CI. ESLint uses the
-## installed frontend dependencies, installing them first when there are
-## none (a fresh checkout).
-lint:
+## cold cache. Run this manually before pushing or in CI. With make -k a
+## failing half does not stop the other.
+lint: lint-backend lint-frontend
+
+## Lint the backend: Rust clippy over every target, warnings refused
+lint-backend: dev-image
 	$(COMPOSE) run --rm -T dev bash -c \
 		'cd backend && cargo clippy --all-targets --locked -- -D warnings'
+
+# The ESLint warning budget is the count the tree has today, so a new
+# warning fails; lower it as warnings are fixed, never raise it.
+ESLINT_MAX_WARNINGS := 25
+
+## Lint the frontend: the TypeScript type check (tsc -b, src/ with its
+## tests), then ESLint
+lint-frontend: dev-image
 	$(COMPOSE) run --rm -T dev bash -c \
-		'cd frontend && { [ -d node_modules ] || npm ci; } && npx eslint . --max-warnings 200'
+		'tools/frontend-install.sh && cd frontend && npx tsc -b && npx eslint . --max-warnings $(ESLINT_MAX_WARNINGS)'
+
+## Fail when a build, test or install rewrote a lockfile: every target
+## above reads the committed ones (--locked, npm ci). Host side: git.
+lock-check:
+	@git diff --exit-code -- Cargo.lock frontend/package-lock.json >/dev/null || { \
+		echo "lock-check: a lockfile differs from the committed one:" >&2; \
+		git diff --stat -- Cargo.lock frontend/package-lock.json >&2; exit 1; }
+	@echo "lock-check: Cargo.lock and frontend/package-lock.json are as committed"
+
+## Run what the pull request checks run, in their order of cost: the
+## hooks, the secret scan, both test suites with their coverage floors,
+## lint, the Rust format check, the lockfiles, then the production image
+## build and its smoke boot. With make -k every part runs and reports.
+verify: format-check secret-scan coverage-check lint fmt-check lock-check build smoke-boot
 
 # ------------------------------------------------------------------------------
 # Cleanup
 # ------------------------------------------------------------------------------
 
-## Remove build artifacts and containers
-clean:
-	$(COMPOSE) down -v --rmi local 2>/dev/null || true
-	docker rmi $(IMAGE_NAME) 2>/dev/null || true
+## Remove build output: the cargo target directories, the frontend's
+## packages and bundle, and the coverage reports (in the dev container,
+## which owns them). Images, containers and data stay.
+clean: dev-image
+	$(COMPOSE) run --rm -T dev rm -rf target backend/target backend/target-test \
+		backend/target-cov backend/target-bench coverage \
+		frontend/node_modules frontend/dist frontend/tsconfig.tsbuildinfo
+
+## Remove this checkout's containers and its DATA VOLUME: the telemetry
+## database of `make run` is deleted and cannot be recovered
+clean-data:
+	$(COMPOSE) down -v
 
 # ------------------------------------------------------------------------------
 # Help

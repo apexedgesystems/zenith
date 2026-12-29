@@ -370,10 +370,13 @@ make run
 | `make bench`         | Run criterion benches (`protocol`, `storage`, `decoder`)                                                        |
 | `make format`        | Run every pre-commit hook over the repo; the formatters fix in place                                            |
 | `make format-check`  | The same hooks; fails, showing the diff, when any of them changes a file (CI mode)                              |
-| `make lint`          | Clippy with `-D warnings`, then ESLint, in Docker                                                               |
+| `make lint`          | Clippy with `-D warnings`, then the TypeScript type check and ESLint, in Docker                                 |
 | `make fmt-check`     | `cargo fmt -- --check` in Docker, as CI runs it                                                                 |
 | `make smoke-boot`    | Boot the built image three ways and check its health, posture, bundled targets and an orderly stop (CI runs it) |
 | `make secret-scan`   | Scan the tree and SECRET_SCAN_RANGE commits for secrets with gitleaks (CI runs it)                              |
+| `make verify`        | Everything the pull request checks run, in one command (`make -k verify` runs every part)                       |
+| `make clean`         | Remove build output: cargo target directories, frontend packages and bundle, coverage reports                   |
+| `make clean-data`    | Remove this checkout's containers and its data volume: the telemetry database is deleted                        |
 
 Builds, tests and lint run inside Docker -- no local Rust or Node
 toolchain required. `make format` runs pre-commit on the host,

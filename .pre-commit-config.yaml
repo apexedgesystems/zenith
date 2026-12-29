@@ -187,5 +187,4 @@ repos:
       # NOTE: tsc -b strict-mode type-checking is intentionally NOT in
       # pre-commit. It requires Node on the host (we run frontend tooling
       # in Docker per the project convention) and adds 5+ seconds per
-      # commit. The same check runs as part of `make build` and on CI.
-      # If you want it locally, install node and run `cd frontend && npx tsc -b`.
+      # commit. `make lint` runs it in the dev container, and so does CI.
