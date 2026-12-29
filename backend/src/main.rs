@@ -5996,6 +5996,35 @@ mod tests {
         );
     }
 
+    /* ---- Request bodies ---- */
+
+    /// @test The preferences route rejects nested raw-value markers
+    /// that could bypass the JSON depth limit, leaving the key absent.
+    #[tokio::test]
+    async fn a_body_built_to_overflow_the_json_reader_is_refused() {
+        const KEY: &str = "/api/prefs/global/layout/main";
+        let server = Server::new(APEX_TARGET);
+        let mut nested = "1".to_string();
+        for _ in 0..150 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        let (status, body) = server
+            .call(
+                axum::http::Request::put(KEY)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(nested))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("unsupported nesting"), "{body}");
+        let (status, _) = server.get(KEY).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
     /* ---- Connect admission and shutdown ---- */
 
     /// A context whose waker does nothing: the admission tests poll a
