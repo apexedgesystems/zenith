@@ -284,7 +284,8 @@ can mount `--tmpfs /var/lib/zenith` there instead.
 The image checks its own health: `zenith --health-check` asks the front
 door that `/etc/zenith/config.toml` and `ZENITH_PORT` declare, as the
 zenith user and without touching the data directory, so `docker ps`
-shows the container healthy once the server answers. The image's health
+shows the container healthy about a second after the server answers
+(Docker 25 and later). The image's health
 check does not inherit the server's `--config` or `--port` arguments. To
 change the port, set `ZENITH_PORT` for both; if the server uses a
 different config or listen address, supply a matching container health

@@ -292,26 +292,34 @@ the setup file puts real timers back after each test. For user input,
 
 ## CI
 
-GitHub Actions runs the gate on every pull request to `main`
-(`.github/workflows/ci.yml`). The Test, Lint, Build job:
+GitHub Actions runs these checks on every pull request to `main`
+(`.github/workflows/ci.yml`), as five jobs side by side, so a failure
+in one hides nothing in the others:
 
-1. Build the dev image (`docker compose build dev`).
-2. Run both suites once, instrumented (`make -k coverage`): a failing
-   test fails the step, and `-k` lets the other half still write its
-   report.
-3. Write both coverage tables to the job summary
-   (`make coverage-summary`) and upload `coverage/` as the `coverage`
-   artifact for 14 days; both run even when a test failed.
-4. Lint (`make lint`): clippy with `-D warnings`, then ESLint.
-5. Check Rust formatting (`make fmt-check`).
-6. Build the production image (`docker compose build zenith`).
-7. Boot it (`make smoke-boot`).
+| Job         | Runs                                                                                      |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| Hooks       | `make format-check`: every pre-commit hook over the tree (cargo fmt is the Backend job's) |
+| Backend     | `make coverage-check-backend`, `make lint-backend`, `make fmt-check`, `make lock-check`   |
+| Frontend    | `make coverage-check-frontend`, `make lint-frontend`, `make lock-check`                   |
+| Image       | `make build`, then `make smoke-boot`                                                      |
+| Secret scan | `make secret-scan` over the tree and the pull request's commits                           |
 
-The Secret scan job runs beside it: `make secret-scan` over the tree
-and the pull request's commits. The release workflow boots each
-architecture's image the same way before pushing it and, on a tag,
-stops before recording the pushed digest unless the pushed image's
-config is the booted build's (`tools/pushed-image-check.sh`).
+A sixth job, `gate`, succeeds only when all five succeeded: a job that
+was skipped or cancelled fails it. It is the one check to require on
+`main`.
+
+Each test job runs its suite once, instrumented, and fails under its
+line floor. It writes its coverage table to its job summary
+(`make coverage-summary`) and uploads its report as an artifact
+(`coverage-backend`, `coverage-frontend`, 14 days); both happen even
+when a test failed. Within a job, lint and the format check still run
+after a failing test.
+
+`make verify` runs all of it on a developer's machine. The release
+workflow boots each architecture's image the same way before pushing
+it and, on a tag, stops before recording the pushed digest unless the
+pushed image's config is the booted build's
+(`tools/pushed-image-check.sh`).
 
 ### Smoke boot
 

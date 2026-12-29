@@ -156,8 +156,11 @@ EXPOSE 8080
 # load, and the bundled config lets it grow to 2 GiB. Failed
 # checks therefore count only after 180 s; a healthy server is reported
 # healthy at its first passing check, so the long period delays only the
-# verdict on a server that never answers.
-HEALTHCHECK --interval=10s --timeout=3s --start-period=180s --retries=3 \
+# verdict on a server that never answers. Until that first pass the check
+# runs every second (start-interval; Docker 25 and later, an older daemon
+# keeps its own pace), so the container reads healthy about a second
+# after the server answers.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=180s --start-interval=1s --retries=3 \
     CMD ["zenith-entrypoint", "--config", "/etc/zenith/config.toml", "--health-check"]
 
 # The entrypoint starts as root only to hand over the data directory,
