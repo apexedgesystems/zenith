@@ -57,7 +57,9 @@ architecture review; work before that is the v0.0.1 tag.
   path. A database outside `/var/lib/zenith`, and its directory, must be
   writable by it; ports below 1024 cannot be bound on the host network.
   To roll back, run 0.2.0 on a handed-over volume with its own release's
-  compose file or Docker's default capabilities. Under this release's
+  compose file and `ZENITH_IMAGE=ghcr.io/apexedgesystems/zenith:v0.2.0`
+  (that file names `latest`), or with Docker's default capabilities.
+  Under this release's
   capability set 0.2.0 starts and reports healthy but cannot write its
   database: it runs as root and needs CAP_DAC_OVERRIDE to write files
   uid 10001 owns.

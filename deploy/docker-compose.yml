@@ -2,8 +2,10 @@
 #
 #   docker compose -f deploy/docker-compose.yml up -d
 #
-# ZENITH_IMAGE selects the image (default: the latest release on
-# GHCR); pin a release after v0.2.0 with
+# ZENITH_IMAGE selects the image. The default is on the image line
+# below: the latest release on GHCR in the repository's copy of this
+# file, and that release in the copy attached to a release. Pin another
+# release after v0.2.0 with
 # ZENITH_IMAGE=ghcr.io/apexedgesystems/zenith:<tag>. The settings below are
 # for images that run the server as uid 10001; v0.2.0, which runs as
 # root, goes with its own release's compose file.

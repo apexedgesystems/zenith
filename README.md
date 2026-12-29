@@ -227,10 +227,13 @@ curl -O https://raw.githubusercontent.com/apexedgesystems/zenith/main/deploy/doc
 docker compose up -d
 ```
 
-Pin a release after v0.2.0 with
+That file runs the latest release; the copy attached to each release
+after v0.2.0 runs that release. Pin a release after v0.2.0 with
 `ZENITH_IMAGE=ghcr.io/apexedgesystems/zenith:<tag>`: the file's settings
 are for images that run the server as uid 10001, and v0.2.0, which runs
-as root, goes with its own release's compose file.
+as root, goes with its own release's compose file and
+`ZENITH_IMAGE=ghcr.io/apexedgesystems/zenith:v0.2.0` (that file names
+`latest` too).
 Three settings come from the environment when set: `ZENITH_PORT`
 (the front door, default 8080), `ZENITH_DB_PATH` (default
 `/var/lib/zenith/zenith.db`, inside the persistent volume), and
@@ -754,8 +757,9 @@ stays in commit messages.
 
 To cut a release: bump the two version fields, retitle the
 changelog section, merge, then tag `vX.Y.Z` on main and push the
-tag. The release workflow checks the tag against the declared
-version and the changelog before any build starts, builds the image
+tag. The release workflow checks that main holds the tagged commit,
+and the tag against the declared version and the changelog, before any
+build starts, builds the image
 natively for amd64 and arm64, boots each build with its bundled config
 and checks what it serves and that the server runs unprivileged
 (`make smoke-boot`), builds it again with
@@ -764,14 +768,19 @@ image is the booted build (`tools/pushed-image-check.sh`), publishes
 the multi-arch manifest as
 `ghcr.io/apexedgesystems/zenith:vX.Y.Z` and `:latest`, and creates
 the GitHub release with that changelog section as its body and the
-compose file, the image manifest and SHA256SUMS attached. A
+compose file (its default image set to the tag), the image manifest and
+SHA256SUMS attached. A
 pre-release tag (`vX.Y.Z-rc1`) publishes under its own tag, marks
 the release as a pre-release, and leaves `:latest` alone.
 
-Rehearse before tagging: `gh workflow run release.yml --ref <branch>`
-runs every step except publishing, with a throwaway version, so a
-green rehearsal is proof the next tag will publish. Workflow actions
-are pinned by commit; dependabot proposes their updates.
+Rehearse before tagging: `gh workflow run release.yml --ref main`, on
+the commit to be tagged, runs the checks and both builds with a
+throwaway version and pushes nothing. A green rehearsal proves that
+commit builds and boots on both architectures, declares one version and
+has its changelog section. The push, the comparison with the booted
+build and the publish job run only on a tag; a pre-release tag runs
+them without moving `:latest`. Workflow actions are pinned by commit;
+dependabot proposes their updates.
 
 ## License
 
