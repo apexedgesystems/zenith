@@ -335,7 +335,9 @@ lint-frontend: dev-image
 		'tools/frontend-install.sh && cd frontend && npx tsc -b && npx eslint . --max-warnings $(ESLINT_MAX_WARNINGS)'
 
 ## Fail when a build, test or install rewrote a lockfile: every target
-## above reads the committed ones (--locked, npm ci). Host side: git.
+## above reads the committed ones (--locked, npm ci). Host side: git. It
+## compares with the last commit, so commit an intended lockfile change
+## before running it.
 lock-check:
 	@git diff --exit-code -- Cargo.lock frontend/package-lock.json >/dev/null || { \
 		echo "lock-check: a lockfile differs from the committed one:" >&2; \

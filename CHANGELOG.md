@@ -107,6 +107,15 @@ architecture review; work before that is the v0.0.1 tag.
 
 ### Changed
 
+- The compose file attached to a release runs that release's image; it
+  used to name `latest`.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- The container reads healthy about a second after the server answers
+  (Docker 25 and later), where it took about five.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- Building from source: `make clean` removes build output only and no
+  longer deletes the telemetry volume; `make clean-data` does that.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
 - The container runs with a read-only root filesystem: the compose files
   set it, and `docker run --read-only` works with the data volume.
   ([#69](https://github.com/apexedgesystems/zenith/pull/69))
@@ -144,6 +153,9 @@ architecture review; work before that is the v0.0.1 tag.
 - The preferences API rejects crafted JSON that could crash the server
   through a stack overflow (RUSTSEC-2026-0650).
   ([#84](https://github.com/apexedgesystems/zenith/pull/84))
+- tokio moves to 1.53.3 (RUSTSEC-2026-0386); the server does not use
+  the affected interface.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
 - Session ids are random 256-bit values in an HttpOnly, SameSite=Strict
   cookie; the database stores only their SHA-256.
 - Sign-in, refused sign-in (never under the typed text), sign-out,
