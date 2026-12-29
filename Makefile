@@ -258,7 +258,9 @@ bench:
 #   - General hygiene (trailing whitespace, line endings, JSON/YAML/TOML check)
 #   - Prettier for TS/TSX/CSS/MD/JSON/YAML
 #   - Markdownlint
-#   - Hadolint (Dockerfile)
+#   - Hadolint (both Dockerfiles), shellcheck (the entrypoint and the
+#     tools scripts) and actionlint (the workflows), each from a pinned
+#     image, so they need docker
 #   - cargo fmt for Rust
 #   - ASCII-only enforcement
 #   - TODO/FIXME/HACK forbidden enforcement

@@ -307,10 +307,9 @@ export function useTunableFields(
       const structs =
         (data as { structs?: Record<string, unknown> }).structs ?? {};
       const def = structs[structName as string] as
-        | { category?: string; fields?: unknown[] }
-        | undefined;
+        { category?: string; fields?: unknown[] } | undefined;
       return def?.category === "TUNABLE_PARAM"
-        ? def.fields ?? []
+        ? (def.fields ?? [])
         : ([] as unknown[]);
     },
   });

@@ -30,8 +30,8 @@ body {
 
 code,
 .mono {
-  font-family: "JetBrains Mono", "IBM Plex Mono", "Fira Code", ui-monospace,
-    monospace;
+  font-family:
+    "JetBrains Mono", "IBM Plex Mono", "Fira Code", ui-monospace, monospace;
 }
 
 /* Prevent text selection on interactive UI elements (drag handles, nav, controls) */

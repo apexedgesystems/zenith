@@ -96,8 +96,7 @@ function decodeResponseHex(
 
 /** One form field encoded for the wire, or why it cannot be. */
 export type EncodedField =
-  | { ok: true; hex: string }
-  | { ok: false; error: string };
+  { ok: true; hex: string } | { ok: false; error: string };
 
 /** A number in decimal notation: an optional sign, digits with an
  *  optional point (or a point and digits), an optional exponent.

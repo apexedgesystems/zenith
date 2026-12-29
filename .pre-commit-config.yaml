@@ -10,11 +10,13 @@ files: |
     config/|
     tools/|
     deploy/|
+    docker/|
     \.github/|
     (Cargo\.toml|
      Cargo\.lock|
      Makefile|
      README\.md|
+     CHANGELOG\.md|
      CLAUDE\.md|
      LICENSE(\.txt)?|
      Dockerfile|
@@ -30,12 +32,19 @@ exclude: |
     backend/target/|
     backend/target-test/|
     backend/target-bench/|
+    backend/target-cov/|
     frontend/node_modules/|
     frontend/dist/|
     data/|
     \.git/|
     Cargo\.lock$
   )
+
+# The prettier hook runs on a Node that pre-commit installs for it; this
+# names the version (the frontend build stage's, see Dockerfile) so a
+# fresh hook environment is the same on every machine and in CI.
+default_language_version:
+  node: "26.15.1"
 
 # ============================================
 # Hooks
@@ -64,10 +73,14 @@ repos:
   # --------------------------------------
   # JS/TS/CSS/HTML/JSON/YAML/MD via Prettier
   # --------------------------------------
+  # The one prettier: the frontend package carries none, so there is no
+  # second version to disagree with this one. The mirror repository
+  # stopped at 3.1.0; the version that runs is the one named here.
   - repo: https://github.com/pre-commit/mirrors-prettier
     rev: v3.1.0
     hooks:
       - id: prettier
+        additional_dependencies: ["prettier@3.10.3"]
         files: \.(ts|tsx|css|html|json|yaml|yml|md)$
         # Honor frontend/.prettierrc if present; otherwise prettier defaults
         exclude: ^frontend/dist/
@@ -92,22 +105,41 @@ repos:
           - "MD041" # first line should be h1 (some docs start with frontmatter)
           - "--"
 
-  # -----------------
-  # Dockerfile lint
-  # -----------------
-  - repo: https://github.com/hadolint/hadolint
-    rev: v2.13.1-beta
-    hooks:
-      - id: hadolint-docker
-        args:
-          - "--ignore=DL3008" # apt-get without version pin (accept latest)
-          - "--ignore=DL3009" # delete apt lists (done in same RUN)
-
   # ======================================
   # Local hooks (system-installed tools)
   # ======================================
   - repo: local
     hooks:
+      # ----- Linters that run from a pinned image -----
+      # Each image is named by tag and multi-architecture index digest,
+      # so the linter is the same build on every machine and in CI. They
+      # are bumped by hand, tag and digest together (dependabot does not
+      # read this file).
+
+      # Dockerfile and docker/dev.Dockerfile
+      - id: hadolint
+        name: Lint Dockerfiles
+        language: docker_image
+        entry: ghcr.io/hadolint/hadolint:v2.17.0@sha256:fcfb13bca1f605f3eb57d6afe57feb3451d1d4cbdfee1d3bdeeb3e7275b0f569 hadolint
+        args:
+          - "--ignore=DL3008" # apt-get without version pin (accept latest)
+          - "--ignore=DL3009" # delete apt lists (done in same RUN)
+        types: [dockerfile]
+
+      # The container entrypoint and the tools scripts
+      - id: shellcheck
+        name: shellcheck
+        language: docker_image
+        entry: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
+        types: [shell]
+
+      # The workflows; the image's own shellcheck reads their run blocks
+      - id: actionlint
+        name: actionlint
+        language: docker_image
+        entry: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+        files: ^\.github/workflows/.*\.ya?ml$
+
       # ----- Rust: cargo fmt -----
       # Runs `cargo fmt` against the whole backend crate when any
       # backend Rust file changes. We don't pass individual file names

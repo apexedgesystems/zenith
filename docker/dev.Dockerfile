@@ -6,6 +6,13 @@
 #   docker compose run --rm dev
 # ==============================================================================
 
+# Node.js comes from the image the frontend stage of ../Dockerfile
+# builds on, by the same tag and index digest: the node that runs the
+# tests is the node that builds the shipped bundle. Dependabot proposes
+# the update of this line and of that stage separately; keep the two
+# digests equal.
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
+
 # Pinned toolchain: local `make lint` must mean exactly what CI means.
 # A floating tag skews by pull date -- CI builds fresh while local
 # images sit cached, so the same Dockerfile yields different clippy
@@ -14,13 +21,13 @@
 # step with the backend stage in ../Dockerfile.
 FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
 
-# Install Node.js 26 -- keep in step with the frontend stage in
-# ../Dockerfile (node:26-bookworm-slim): the node that runs tests
-# must be the node that builds the shipped bundle. Dependabot bumps
-# the prod stage; this line moves with it by hand.
-RUN curl -fsSL https://deb.nodesource.com/setup_26.x | bash - && \
-    apt-get install -y --no-install-recommends nodejs && \
-    rm -rf /var/lib/apt/lists/*
+# node, and npm with the two commands that start it (both images are
+# Debian bookworm, so the binary finds the libraries it was built for)
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+    node --version && npm --version
 
 # Rust components: clippy and rustfmt for lint and the format check, and
 # llvm-tools-preview for coverage (the llvm-profdata and llvm-cov of this

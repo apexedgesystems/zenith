@@ -133,6 +133,8 @@ RUN install -d -o zenith -g zenith -m 0755 /var/lib/zenith && \
 # inherited from a base, so every setting the image needs is stated here.
 FROM scratch
 
+# The whole root is the point of this stage (see above).
+# hadolint ignore=DL3067
 COPY --from=runtime-root / /
 
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

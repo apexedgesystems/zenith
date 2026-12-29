@@ -10,23 +10,23 @@ container (`docker compose run dev`); no local Rust or Node toolchain
 is needed. `make format`, `make format-check` and
 `make coverage-summary` run on the host.
 
-| Target                   | What it does                                                                                       |
-| ------------------------ | -------------------------------------------------------------------------------------------------- |
-| `make test`              | Both suites                                                                                        |
-| `make test-backend`      | The library's tests and the server binary's: `cargo test --lib --bins --locked`                    |
-| `make test-frontend`     | `npm ci`, then Vitest with React Testing Library                                                   |
-| `make coverage`          | Both suites once, instrumented; reports under `coverage/backend` and `coverage/frontend`           |
-| `make coverage-backend`  | The backend half (cargo-llvm-cov, the dev image's pinned release)                                  |
-| `make coverage-frontend` | The frontend half (Vitest's v8 provider)                                                           |
-| `make coverage-check`    | Coverage, failing a half under its line floor (`COVERAGE_BACKEND_MIN_LINE`, `..._FRONTEND_...`)    |
-| `make coverage-summary`  | Each half's table as Markdown (CI's job summary); reads `coverage/`, writes nothing                |
-| `make coverage-clean`    | Remove the reports and the instrumented build (in the container, which owns them)                  |
-| `make lint`              | clippy `--all-targets -D warnings`, then ESLint                                                    |
-| `make fmt-check`         | `cargo fmt -- --check` in the container, as CI runs it                                             |
-| `make format-check`      | Every pre-commit hook in check mode (Prettier, markdownlint, hadolint, cargo fmt, ASCII, no TODOs) |
-| `make smoke-boot`        | Boot the built image and check what it serves and how it stops (below)                             |
-| `make secret-scan`       | gitleaks over the tree, and over `SECRET_SCAN_RANGE` commits (below)                               |
-| `make bench`             | The criterion benches: `protocol`, `storage`, `decoder`                                            |
+| Target                   | What it does                                                                                                               |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `make test`              | Both suites                                                                                                                |
+| `make test-backend`      | The library's tests and the server binary's: `cargo test --lib --bins --locked`                                            |
+| `make test-frontend`     | `npm ci`, then Vitest with React Testing Library                                                                           |
+| `make coverage`          | Both suites once, instrumented; reports under `coverage/backend` and `coverage/frontend`                                   |
+| `make coverage-backend`  | The backend half (cargo-llvm-cov, the dev image's pinned release)                                                          |
+| `make coverage-frontend` | The frontend half (Vitest's v8 provider)                                                                                   |
+| `make coverage-check`    | Coverage, failing a half under its line floor (`COVERAGE_BACKEND_MIN_LINE`, `..._FRONTEND_...`)                            |
+| `make coverage-summary`  | Each half's table as Markdown (CI's job summary); reads `coverage/`, writes nothing                                        |
+| `make coverage-clean`    | Remove the reports and the instrumented build (in the container, which owns them)                                          |
+| `make lint`              | clippy `--all-targets -D warnings`, then ESLint                                                                            |
+| `make fmt-check`         | `cargo fmt -- --check` in the container, as CI runs it                                                                     |
+| `make format-check`      | Every pre-commit hook in check mode (Prettier, markdownlint, hadolint, shellcheck, actionlint, cargo fmt, ASCII, no TODOs) |
+| `make smoke-boot`        | Boot the built image and check what it serves and how it stops (below)                                                     |
+| `make secret-scan`       | gitleaks over the tree, and over `SECRET_SCAN_RANGE` commits (below)                                                       |
+| `make bench`             | The criterion benches: `protocol`, `storage`, `decoder`                                                                    |
 
 The backend has 215 library tests and 33 in the server binary
 (`main.rs`); the library's harness runs in about 2.2 s and the
