@@ -81,9 +81,10 @@ jobs:
             version="${GITHUB_REF_NAME}"      # v0.2.0, or v0.2.0-rc1 for a pre-release
             publish=true
             # The tag becomes an image tag and is written into the released
-            # compose file: only a version, with an optional pre-release part.
-            if ! printf '%s\n' "$version" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'; then
-              echo "::error::tag '$version' is not vX.Y.Z or vX.Y.Z-<pre-release>"
+            # compose file, so it must be a version and the one the code
+            # declares. tools/version-check.sh holds both rules.
+            if ! reason=$(tools/version-check.sh "$version"); then
+              echo "::error::$reason"
               exit 1
             fi
           else
@@ -118,21 +119,24 @@ jobs:
             echo "::notice::rehearsal of $commit, which is not on main: rehearse the commit to be tagged before tagging it"
           fi
 
-      # A tag must agree with the declared version and have its changelog
-      # section. A rehearsal has no tag: it proves the two declared versions
-      # agree and that the changelog has the section a tag of that version
-      # would publish.
+      # A tag was checked against the declared version above and must have
+      # its changelog section. A rehearsal has no tag: it proves the two
+      # declared versions agree and that the changelog has the section a
+      # tag of that version would publish.
       - name: Declared version and its CHANGELOG section
         env:
           PUBLISH: ${{ steps.v.outputs.publish }}
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           if [ "$PUBLISH" = "true" ]; then
-            tools/version-check.sh "$VERSION"
             tools/changelog-section.sh "$VERSION" > /dev/null
+            echo "CHANGELOG.md has the section for $VERSION"
           else
-            tools/version-check.sh
-            declared=$(tools/version-check.sh | sed -n 's/^version //p')
+            if ! declared=$(tools/version-check.sh); then
+              echo "::error::$declared"
+              exit 1
+            fi
+            declared=${declared#version }
             tools/changelog-section.sh "v$declared" > /dev/null
             echo "the code declares $declared and CHANGELOG.md has its section"
           fi
