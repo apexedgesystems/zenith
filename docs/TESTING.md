@@ -7,28 +7,31 @@ one, and what CI and the boot smoke check.
 
 Tests, coverage, lint and the Rust format check run inside the dev
 container (`docker compose run dev`); no local Rust or Node toolchain
-is needed. `make format`, `make format-check` and
-`make coverage-summary` run on the host.
+is needed for them. `make format`, `make format-check` and
+`make coverage-summary` run on the host: the first two need
+`pre-commit`, Docker for the hooks that lint from an image, and a host
+`cargo` with rustfmt for the cargo fmt hook.
 
 | Target                   | What it does                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | `make test`              | Both suites                                                                                                                |
 | `make test-backend`      | The library's tests and the server binary's: `cargo test --lib --bins --locked`                                            |
-| `make test-frontend`     | Vitest with React Testing Library; installs the packages first when the lockfile or Node changed                           |
+| `make test-frontend`     | Vitest with React Testing Library; installs the packages first unless the last install matches (below)                     |
 | `make coverage`          | Both suites once, instrumented; reports under `coverage/backend` and `coverage/frontend`                                   |
 | `make coverage-backend`  | The backend half (cargo-llvm-cov, the dev image's pinned release)                                                          |
 | `make coverage-frontend` | The frontend half (Vitest's v8 provider)                                                                                   |
 | `make coverage-check`    | Coverage, failing a half under its line floor (`COVERAGE_BACKEND_MIN_LINE` 82, `..._FRONTEND_...` 57); CI runs each half   |
 | `make coverage-summary`  | Each half's table as Markdown (CI's job summary); reads `coverage/`, writes nothing                                        |
 | `make coverage-clean`    | Remove the reports and the instrumented build (in the container, which owns them)                                          |
-| `make lint`              | `lint-backend` (clippy `--all-targets -D warnings`), then `lint-frontend` (`tsc -b`, ESLint with no new warnings)          |
+| `make lint`              | `lint-backend` (clippy `--all-targets -D warnings`), then `lint-frontend` (`tsc -b`, ESLint with at most 25 warnings)      |
 | `make fmt-check`         | `cargo fmt -- --check` in the container, as CI runs it                                                                     |
-| `make format-check`      | Every pre-commit hook in check mode (Prettier, markdownlint, hadolint, shellcheck, actionlint, cargo fmt, ASCII, no TODOs) |
+| `make format-check`      | Every pre-commit hook (Prettier, markdownlint, hadolint, shellcheck, actionlint, cargo fmt, ASCII, no TODOs); fixers write |
 | `make smoke-boot`        | Boot the built image and check what it serves and how it stops (below)                                                     |
+| `make image-check`       | `make build`, then the smoke boot of that build; a failed build runs no smoke                                              |
 | `make secret-scan`       | gitleaks over the tree, and over `SECRET_SCAN_RANGE` commits (below)                                                       |
 | `make bench`             | The criterion benches: `protocol`, `storage`, `decoder`                                                                    |
-| `make lock-check`        | Fail when a build or install rewrote `Cargo.lock` or `package-lock.json` (host side: git)                                  |
-| `make verify`            | All of the above that CI runs, in one command; `make -k verify` runs every part                                            |
+| `make lock-check`        | Fail when `Cargo.lock` or `package-lock.json` differs from the last commit, staged or not (host side: git)                 |
+| `make verify`            | The pull request checks on this checkout, one after another; `make -k verify` reports every part (see CI, below)           |
 | `make dev-image`         | Build the dev image, or find it unchanged; every target that runs in it does this first                                    |
 
 The backend has 215 library tests and 33 in the server binary
@@ -36,13 +39,24 @@ The backend has 215 library tests and 33 in the server binary
 binary's in about a second. The frontend has 157 tests in 21 files and
 runs in about 4 s. `make test` takes about a minute on a first run,
 most of it installing the frontend packages and starting the
-containers; the install is skipped while the lockfile is unchanged.
-These are the figures at the time of writing; the harnesses print the
-current ones.
+containers. These are the figures at the time of writing; the harnesses
+print the current ones.
+
+The frontend targets install through `tools/frontend-install.sh`. It
+runs `npm ci` unless `node_modules` holds the record of a successful
+install made from the same `package.json` and `package-lock.json` on the
+same Node version; a change to either file or to Node, or a missing
+record, installs again. The record is written only after `npm ci`
+succeeds. It says what was installed, not that `node_modules` is still
+intact: after changing that directory by hand, run `make clean`. The
+targets run one at a time whatever `-j` says, and the script holds a
+lock while it works, so two targets never install at once.
 
 A test left on `.only` fails the frontend run, and a half whose line
-coverage falls under its floor fails `make coverage-check`: both guard
-against tests that silently stop running.
+coverage falls under its floor fails `make coverage-check`. The first
+catches a file reduced to one test; the second catches a large loss,
+such as a test module that no longer runs, and passes a loss smaller
+than its margin (see Coverage).
 
 ### Inside the dev container
 
@@ -79,13 +93,23 @@ test fails its half and leaves no report for it. Each half writes
 first removes earlier runs' profiles and workspace builds
 (`cargo llvm-cov clean --workspace`; the dependency builds stay), and
 the frontend half removes its old report before `npm ci`, so an install
-that fails leaves no report behind. The floors default to 0, so
-`make coverage-check` only reports until the suites have settled; a
-floor then sits a few points under a measured value and is only raised:
+that fails leaves no report behind.
+
+`make coverage` only reports. `make coverage-check` measures the same
+way and then fails a half whose line coverage is under its floor: 82%
+for the backend and 57% for the frontend, 1.4 and 1.6 points under the
+measured 83.4% and 58.6%. The floors are only ever raised. That margin
+is some 250 of the backend's counted lines and 40 of the frontend's, so
+a floor does not notice one skipped test in a small file; it notices a
+module that stopped running. To check against a higher floor for one
+run:
 
 ```bash
-make coverage-check COVERAGE_BACKEND_MIN_LINE=75 COVERAGE_FRONTEND_MIN_LINE=50
+make coverage-check COVERAGE_BACKEND_MIN_LINE=83 COVERAGE_FRONTEND_MIN_LINE=58
 ```
+
+Ask for one of the two in a command: `make coverage coverage-check`
+measures each half twice, once reporting and once checked.
 
 Reading the numbers:
 
@@ -309,13 +333,40 @@ was skipped or cancelled fails it. It is the one check to require on
 `main`.
 
 Each test job runs its suite once, instrumented, and fails under its
-line floor. It writes its coverage table to its job summary
+line floor. It then writes its coverage table to its job summary
 (`make coverage-summary`) and uploads its report as an artifact
-(`coverage-backend`, `coverage-frontend`, 14 days); both happen even
-when a test failed. Within a job, lint and the format check still run
-after a failing test.
+(`coverage-backend`, `coverage-frontend`, 14 days). Both steps run
+after a failure too, with what there is: a failing test leaves no
+report for its half, so the summary then reads "No report" and nothing
+is uploaded; a half that only fell under its floor has its full report.
+Within a job, lint and the format check still run after a failing test.
 
-`make verify` runs all of it on a developer's machine. The release
+CI runs on a pull request and on manual dispatch, not on a push to
+`main`. A pull request run checks the merge of the branch with `main`
+as it stood when the run started.
+
+`make verify` runs the same Makefile targets on a developer's checkout,
+one after another: the hooks, the secret scan, both coverage checks,
+lint, the Rust format check, the image build with its smoke boot, and
+the lockfile comparison last. `make -k verify` goes on past a failing
+part and reports each; the smoke is skipped when the build failed. It
+is not the hosted run:
+
+- The hooks run on the host with its `pre-commit`, and the formatting
+  hooks fix what they find: a failing `make format-check` can leave
+  files changed, and the parts after it then run on the changed tree.
+  The hosted Hooks job starts from a clean checkout and discards it.
+- The cargo fmt hook runs the host's rustfmt. The hosted Hooks job
+  skips that hook, and both runs check Rust formatting with
+  `make fmt-check` in the dev image.
+- The secret scan reads the tree. The hosted job also scans every
+  commit of the pull request; for the same locally, in a full clone:
+  `make -k verify SECRET_SCAN_RANGE=origin/main..HEAD` (the range scan's
+  limits are under Secret scan, below).
+- It checks the checkout as it is, not its merge with `main`, and on
+  this machine's architecture and Docker.
+
+The release
 workflow boots each architecture's image the same way before pushing
 it and, on a tag, stops before recording the pushed digest unless the
 pushed image's config is the booted build's

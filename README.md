@@ -283,9 +283,13 @@ can mount `--tmpfs /var/lib/zenith` there instead.
 
 The image checks its own health: `zenith --health-check` asks the front
 door that `/etc/zenith/config.toml` and `ZENITH_PORT` declare, as the
-zenith user and without touching the data directory, so `docker ps`
-shows the container healthy about a second after the server answers
-(Docker 25 and later). The image's health
+zenith user and without touching the data directory. While the
+container is starting, which is until its first passing check or 180 s,
+Docker 25 and later run the check every second, so `docker ps` shows a
+server that starts promptly as healthy about a second after it answers.
+After those 180 s, and on an older Docker throughout, the check runs
+every 10 s: a server still loading a large database then reads healthy
+up to that much later than it first answers. The image's health
 check does not inherit the server's `--config` or `--port` arguments. To
 change the port, set `ZENITH_PORT` for both; if the server uses a
 different config or listen address, supply a matching container health
@@ -375,15 +379,19 @@ make run
 | `make fmt-check`     | `cargo fmt -- --check` in Docker, as CI runs it                                                                 |
 | `make smoke-boot`    | Boot the built image three ways and check its health, posture, bundled targets and an orderly stop (CI runs it) |
 | `make secret-scan`   | Scan the tree and SECRET_SCAN_RANGE commits for secrets with gitleaks (CI runs it)                              |
-| `make verify`        | Everything the pull request checks run, in one command (`make -k verify` runs every part)                       |
+| `make verify`        | The pull request checks on this checkout, in one command (`make -k verify` reports every part)                  |
 | `make clean`         | Remove build output: cargo target directories, frontend packages and bundle, coverage reports                   |
 | `make clean-data`    | Remove this checkout's containers and its data volume: the telemetry database is deleted                        |
 
 Builds, tests and lint run inside Docker -- no local Rust or Node
-toolchain required. `make format` runs pre-commit on the host,
+toolchain required. `make format` and `make format-check` run pre-commit
+on the host, where the cargo fmt hook needs `cargo` with rustfmt;
 `make smoke-boot` needs `docker`, `curl` and `jq` there, and
-`make secret-scan` `docker`, `git` and GNU `tar`
-([docs/TESTING.md](docs/TESTING.md)).
+`make secret-scan` `docker`, `git` and GNU `tar`. `make verify` runs
+all of these, so it needs all of that, and it is not identical to the
+hosted checks: its hooks can fix files in place, and it scans the
+pull request's commits only when `SECRET_SCAN_RANGE` names them
+([docs/TESTING.md](docs/TESTING.md) lists the differences).
 
 The `make run` target uses `docker compose build` (not raw
 `docker build`) so the resulting image is tagged correctly for compose.
@@ -751,17 +759,41 @@ regardless.
 ## Releases
 
 The declared version lives in the workspace `Cargo.toml`;
-`frontend/package.json` must match it, and `make version-check`
-proves both (`make version-check TAG=vX.Y.Z` also proves a tag).
+`frontend/package.json` and the two lockfiles, which record it too,
+must match it, and `make version-check` proves all four
+(`make version-check TAG=vX.Y.Z` also proves a tag). A release tag is
+`v` and a [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
+version, `vX.Y.Z` or `vX.Y.Z-<pre-release>` such as `vX.Y.Z-rc1`; the
+release workflow refuses any other tag.
 [CHANGELOG.md](CHANGELOG.md) keeps an `Unreleased` section that each
 feature branch adds to; a release turns it into a `vX.Y.Z - date`
 section. Entries are written for the person upgrading: what changed
 for them, one line each, breaking changes first. Engineering detail
 stays in commit messages.
 
-To cut a release: bump the two version fields, retitle the
-changelog section, merge, then tag `vX.Y.Z` on main and push the
-tag. The release workflow checks that main holds the tagged commit,
+To cut a release:
+
+1. Bump the version in `Cargo.toml` and `frontend/package.json`, then
+   refresh the lockfiles, which change only in their version lines:
+
+   ```bash
+   docker compose run --rm dev sh -c \
+     'cargo update --workspace && cd frontend && npm install --package-lock-only --ignore-scripts'
+   ```
+
+   Without this the locked builds refuse the bump. Retitle the
+   changelog section and run `make version-check`.
+
+2. Merge that change to main.
+3. Rehearse the merged commit: `gh workflow run release.yml --ref main`
+   (below).
+4. Tag that commit `vX.Y.Z-rc1` and push the tag. The candidate is
+   published under its own tag as a pre-release and leaves `:latest`
+   alone; it is the first run of the push, the comparison with the
+   booted build and the publish job. Pull it and check it.
+5. Tag the same commit `vX.Y.Z` and push the tag.
+
+The release workflow checks that main holds the tagged commit,
 and the tag against the declared version and the changelog, before any
 build starts, builds the image
 natively for amd64 and arm64, boots each build with its bundled config
@@ -777,14 +809,17 @@ SHA256SUMS attached. A
 pre-release tag (`vX.Y.Z-rc1`) publishes under its own tag, marks
 the release as a pre-release, and leaves `:latest` alone.
 
-Rehearse before tagging: `gh workflow run release.yml --ref main`, on
-the commit to be tagged, runs the checks and both builds with a
-throwaway version and pushes nothing. A green rehearsal proves that
-commit builds and boots on both architectures, declares one version and
-has its changelog section. The push, the comparison with the booted
-build and the publish job run only on a tag; a pre-release tag runs
-them without moving `:latest`. Workflow actions are pinned by commit;
-dependabot proposes their updates.
+The rehearsal, `gh workflow run release.yml --ref main` on the commit to
+be tagged, runs the checks and both builds with a throwaway version and
+pushes nothing. A green rehearsal proves that commit builds and boots
+on both architectures, declares one version and has its changelog
+section. The push, the comparison with the booted build and the publish
+job run only on a tag, which is why a candidate tag comes before the
+release's. That main holds a commit says where it came from, not that
+its tree passed the pull request checks: those ran on the pull request,
+and `gh workflow run ci.yml --ref main` runs them on the merged commit.
+Workflow actions are pinned by commit; dependabot proposes their
+updates.
 
 ## License
 

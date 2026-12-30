@@ -133,13 +133,14 @@ test-frontend: dev-image
 # the host and CI's upload step read it.
 #
 # coverage-check fails a half whose line coverage is under its floor; CI
-# runs it, plain `make coverage` only reports. Each floor sits about a
-# point under the measured value (backend 83.4%, frontend 58.6%; hosted
+# runs it, plain `make coverage` only reports. Each floor sits a point or
+# two under the measured value (backend 83.4%, frontend 58.6%; hosted
 # runs of one tree differed by a single line) and is only ever raised, at
 # each release at the latest. A floor catches a large loss, such as a
 # test module that stopped running; a loss inside the margin passes
-# (about a point: some 40 of the frontend's 2,506 lines), so a skipped
-# test in a small file is not caught here. `?=` takes a per-run override:
+# (some 250 of the backend's counted lines, 40 of the frontend's), so a
+# skipped test in a small file is not caught here. `?=` takes a per-run
+# override:
 # make coverage-check COVERAGE_BACKEND_MIN_LINE=<percent>
 COVERAGE_BACKEND_MIN_LINE  ?= 82
 COVERAGE_FRONTEND_MIN_LINE ?= 57
@@ -323,16 +324,17 @@ bench: dev-image
 #   - General hygiene (trailing whitespace, line endings, JSON/YAML/TOML check)
 #   - Prettier for TS/TSX/CSS/MD/JSON/YAML
 #   - Markdownlint
-#   - Hadolint (both Dockerfiles), shellcheck (the entrypoint and the
+#   - Hadolint (the Dockerfile), shellcheck (the entrypoint and the
 #     tools scripts) and actionlint (the workflows), each from a pinned
 #     image, so they need docker
 #   - cargo fmt for Rust
 #   - ASCII-only enforcement
 #   - TODO/FIXME/HACK forbidden enforcement
 #
-# Install with `make hooks` once per clone, then `make format` auto-fixes
-# everything pre-commit knows how to fix and `make format-check` runs in
-# check-only mode (suitable for CI).
+# Install with `make hooks` once per clone. `make format` and
+# `make format-check` run the same hooks over every file: a hook that
+# fixes a file changes it in place and fails that run, and format-check
+# also prints the diff (what CI runs, on a checkout it discards).
 
 ## Auto-fix formatting issues across the whole repo
 format:

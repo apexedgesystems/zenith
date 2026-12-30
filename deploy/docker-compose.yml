@@ -8,7 +8,9 @@
 # release after v0.2.0 with
 # ZENITH_IMAGE=ghcr.io/apexedgesystems/zenith:<tag>. The settings below are
 # for images that run the server as uid 10001; v0.2.0, which runs as
-# root, goes with its own release's compose file.
+# root, goes with its own release's compose file and
+# ZENITH_IMAGE=ghcr.io/apexedgesystems/zenith:v0.2.0 (that file names
+# latest too, so without the variable it would run the newest release).
 # The image carries a default config and the demo target directories,
 # so it boots as is. To run your own targets, uncomment the mounts
 # below and point them at your config.toml and target directories.

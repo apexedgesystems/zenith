@@ -64,7 +64,8 @@ architecture review; work before that is the v0.0.1 tag.
   capability set 0.2.0 starts and reports healthy but cannot write its
   database: it runs as root and needs CAP_DAC_OVERRIDE to write files
   uid 10001 owns.
-  ([#69](https://github.com/apexedgesystems/zenith/pull/69))
+  ([#69](https://github.com/apexedgesystems/zenith/pull/69),
+  [#89](https://github.com/apexedgesystems/zenith/pull/89))
 - The image carries only what zenith runs: no apt, bash or wget, and
   none of grep, sed, find, diff, gzip or perl; dpkg and its database
   stay, so a scanner sees every package. Its health check is built in
@@ -107,14 +108,27 @@ architecture review; work before that is the v0.0.1 tag.
 
 ### Changed
 
-- The compose file attached to a release runs that release's image; it
-  used to name `latest`.
+- The compose file attached to a release defaults to that release's
+  image.
   ([#89](https://github.com/apexedgesystems/zenith/pull/89))
-- The container reads healthy about a second after the server answers
-  (Docker 25 and later), where it took about five.
+- The container reports healthy sooner during startup on Docker 25 and
+  later.
   ([#89](https://github.com/apexedgesystems/zenith/pull/89))
-- Building from source: `make clean` removes build output only and no
-  longer deletes the telemetry volume; `make clean-data` does that.
+- `make clean` removes build output only and keeps the telemetry
+  volume; `make clean-data` deletes the volume.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- Building from source: `make verify` runs the pull request checks on a
+  checkout, `make lint` also type-checks the frontend and allows no new
+  ESLint warning, and `make coverage-check` fails under a line floor.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- Frontend formatting moves from `npm run format` to `make format`.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- Contributors: the pre-commit hooks also lint the Dockerfile, the shell
+  scripts and the workflows from pinned images, so they need Docker, and
+  a test left on `.only` fails the frontend run.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- The dev image is the `dev` target of the one `Dockerfile`;
+  `docker/dev.Dockerfile` is gone.
   ([#89](https://github.com/apexedgesystems/zenith/pull/89))
 - The container runs with a read-only root filesystem: the compose files
   set it, and `docker run --read-only` works with the data volume.
@@ -150,12 +164,12 @@ architecture review; work before that is the v0.0.1 tag.
 
 ### Security
 
-- The preferences API rejects crafted JSON that could crash the server
-  through a stack overflow (RUSTSEC-2026-0650).
-  ([#84](https://github.com/apexedgesystems/zenith/pull/84))
 - tokio moves to 1.53.3 (RUSTSEC-2026-0386); the server does not use
   the affected interface.
   ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- The preferences API rejects crafted JSON that could crash the server
+  through a stack overflow (RUSTSEC-2026-0650).
+  ([#84](https://github.com/apexedgesystems/zenith/pull/84))
 - Session ids are random 256-bit values in an HttpOnly, SameSite=Strict
   cookie; the database stores only their SHA-256.
 - Sign-in, refused sign-in (never under the typed text), sign-out,

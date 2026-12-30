@@ -4,9 +4,10 @@
 # Five jobs run side by side, so one failure hides nothing in the others,
 # and a sixth reports the verdict:
 #
-#   static       -- every pre-commit hook over the tree, check only (make
-#                   format-check): formatting, Markdown, both Dockerfiles,
-#                   the shell scripts and these workflows
+#   static       -- every pre-commit hook over the tree (make
+#                   format-check; a hook that would change a file fails
+#                   the job): formatting, Markdown, the Dockerfile, the
+#                   shell scripts and these workflows
 #   backend      -- the Rust tests, instrumented, against the line floor
 #                   (make coverage-check-backend), clippy (make lint-backend),
 #                   cargo fmt (make fmt-check)
@@ -23,16 +24,21 @@
 #                   one check to require on main: a job that was skipped or
 #                   cancelled would count as passing if required by name.
 #
-# Every check is a Makefile target, so a developer runs the same thing
-# (make verify runs them all). The tests and lint run inside the dev
-# Docker Compose service (Rust + Node). Each test job writes its coverage
-# table to its job summary and uploads its report as an artifact
-# (coverage-backend, coverage-frontend; 14 days), also when a test failed.
+# Every check is a Makefile target, so a developer runs the same targets
+# (make verify runs them all on a checkout; docs/TESTING.md says how
+# that differs from a run here). The tests and lint run inside the dev
+# Docker Compose service (Rust + Node). Each test job then writes its
+# coverage table to its job summary and uploads its report as an
+# artifact (coverage-backend, coverage-frontend; 14 days). Those two
+# steps run after a failure too, with what there is: a failing test
+# leaves no report, so the summary says so and nothing is uploaded.
 # ==============================================================================
 name: CI
 
-# Pull requests are the gate; a merged commit has already passed as
-# the PR it came from. Manual dispatch covers re-runs on demand.
+# Pull requests are the gate: a run checks the merge of the branch with
+# main as main stood when the run started. Nothing runs on a push to
+# main, so the commit a merge produces is checked only when dispatched
+# (manual dispatch takes any ref) or rehearsed by the release workflow.
 on:
   pull_request:
     branches: [main]
