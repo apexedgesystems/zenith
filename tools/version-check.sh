@@ -1,9 +1,10 @@
 #!/usr/bin/env sh
 # The declared version lives in one place, the workspace Cargo.toml;
-# the frontend package must match it, and a release tag must match
-# both. Exit 1 with the mismatch named.
+# the frontend package and the two lockfiles, which record it too, must
+# match it, and a release tag must match them all. Exit 1 with the
+# mismatch named.
 #
-#   tools/version-check.sh            # Cargo.toml vs package.json
+#   tools/version-check.sh            # Cargo.toml vs package.json and the lockfiles
 #   tools/version-check.sh v0.2.0     # ...and vs a tag (v0.2.0-rc1 proves 0.2.0)
 #
 # This is also the one rule for what a release tag may be: "v" and a
@@ -37,6 +38,15 @@ npm_v=$(sed -n 's/^  "version": "\([^"]*\)",/\1/p' "$here/frontend/package.json"
 [ -n "$cargo_v" ] || { echo "no workspace version in Cargo.toml"; exit 1; }
 [ "$cargo_v" = "$npm_v" ] || {
   echo "version mismatch: Cargo.toml $cargo_v, frontend/package.json $npm_v"; exit 1; }
+# Each lockfile records the version of the package it locks. The locked
+# builds refuse a Cargo.lock that is behind (cargo --locked), and nothing
+# else reads package-lock.json's copy, so both are compared here.
+cargo_lock_v=$(awk '$0 == "name = \"zenith\"" { getline; gsub(/^version = "|"$/, ""); print; exit }' "$here/Cargo.lock")
+[ "$cargo_v" = "$cargo_lock_v" ] || {
+  echo "version mismatch: Cargo.toml $cargo_v, Cargo.lock ${cargo_lock_v:-none} (cargo update --workspace)"; exit 1; }
+npm_lock_v=$(sed -n 's/^\(  \|      \)"version": "\([^"]*\)",/\2/p' "$here/frontend/package-lock.json" | head -2 | sort -u | paste -s -d ' ' -)
+[ "$npm_v" = "$npm_lock_v" ] || {
+  echo "version mismatch: frontend/package.json $npm_v, frontend/package-lock.json ${npm_lock_v:-none} (npm install --package-lock-only)"; exit 1; }
 if [ "${1:-}" != "" ]; then
   tag_v=${1#v}
   tag_v=${tag_v%%-*}   # a pre-release tag (v0.2.0-rc1) proves its base version
