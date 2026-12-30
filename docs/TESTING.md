@@ -46,8 +46,9 @@ The frontend targets install through `tools/frontend-install.sh`. It
 runs `npm ci` unless `node_modules` holds the record of a successful
 install made from the same `package.json` and `package-lock.json` on the
 same Node version; a change to either file or to Node, or a missing
-record, installs again. The record is written only after `npm ci`
-succeeds. It says what was installed, not that `node_modules` is still
+record, installs again. The record is removed before `npm ci` starts
+and written only after it succeeds, so a failed install leaves none. It
+says what was installed, not that `node_modules` is still
 intact: after changing that directory by hand, run `make clean`. The
 targets run one at a time whatever `-j` says, and the script holds a
 lock while it works, so two targets never install at once.

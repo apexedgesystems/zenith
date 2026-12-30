@@ -186,7 +186,8 @@ jobs:
       # build's cached steps when its inputs, base images included,
       # resolve as they did here. No build cache is carried between runs:
       # each run starts from the base images, which are pinned by digest,
-      # and runs every step.
+      # and runs every step. The runner's own Docker and BuildKit are not
+      # pinned; they come with the runner image.
       # On a tag, the step after the push compares the pushed image's
       # config with this build's, so a release stops if the two builds
       # differ for any reason.
