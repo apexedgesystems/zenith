@@ -56,10 +56,15 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
+      # --enforce-all and --assume-in-merge make these two read every file
+      # they are given. Without them the first reads only files staged
+      # for addition and the second only while a merge is in progress, so
+      # on a clean checkout (make format-check, CI) both pass unread.
       - id: check-added-large-files
-        args: ["--maxkb=1024"]
+        args: ["--maxkb=1024", "--enforce-all"]
       - id: check-json
       - id: check-merge-conflict
+        args: ["--assume-in-merge"]
       - id: check-symlinks
       - id: check-toml
       - id: check-yaml
