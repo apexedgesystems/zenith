@@ -5,11 +5,18 @@
 #
 # The record is a hash, not a file time: a git checkout changes times
 # and leaves content alone. It lives inside node_modules, which npm ci
-# removes before installing, so a failed install leaves no record.
+# removes before installing, so a failed install leaves no record. It
+# says what was installed, not that node_modules is still whole: after
+# editing or deleting packages by hand, remove node_modules (make clean).
+#
+# The check and the install run under a lock on the frontend directory,
+# so a second caller waits for the first and then finds its record.
 #
 #   tools/frontend-install.sh
 set -eu
 cd "$(dirname "$0")/../frontend"
+exec 9<.
+flock 9
 want="$(cat package.json package-lock.json | sha256sum | cut -d' ' -f1) node $(node --version)"
 stamp=node_modules/.zenith-install
 if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$want" ]; then

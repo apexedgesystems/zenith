@@ -14,12 +14,12 @@
 #   make coverage       Run all tests instrumented; reports under coverage/
 #   make coverage-check The same, failing a half under its line floor (as CI does)
 #   make format         Auto-fix formatting via pre-commit
-#   make format-check   Check formatting: every pre-commit hook, check only
+#   make format-check   Run every pre-commit hook; fails when one changes a file
 #   make fmt-check      Check Rust formatting with cargo fmt (as CI does)
 #   make lint           Run clippy strict, the type check and ESLint
 #   make smoke-boot     Boot the built image and check what it serves
 #   make secret-scan    Scan the tree (and SECRET_SCAN_RANGE) for secrets
-#   make verify         Run everything the pull request checks run
+#   make verify         Run the pull request checks on this checkout
 #   make hooks          Install git pre-commit hook
 #   make clean          Remove build output (not images, not data)
 #   make clean-data     Remove this checkout's containers and its data volume
@@ -31,9 +31,16 @@
 	coverage-check-backend coverage-check-frontend coverage-summary \
 	coverage-clean version-check smoke-boot secret-scan bench clean clean-data \
 	format format-check fmt-check lint lint-backend lint-frontend lock-check \
-	verify hooks help
+	image-check verify hooks help
 
 COMPOSE := docker compose
+
+# The targets share one checkout: the dev container's build directories,
+# the frontend's packages, the image a smoke boots. None is written to run
+# beside another, so a -j on the command line or inherited from a parent
+# make is not honoured: prerequisites run one at a time, in the order
+# written.
+.NOTPARALLEL:
 
 # ------------------------------------------------------------------------------
 # Production
@@ -90,7 +97,9 @@ dev-image:
 
 # The frontend targets install their packages through
 # tools/frontend-install.sh: npm ci, skipped when the last successful
-# install was made from the same manifests on the same Node.
+# install was made from the same manifests on the same Node. The script
+# holds a lock while it decides and installs, so two targets started from
+# two terminals make one install, not two into the same directory.
 
 ## Run backend + frontend tests
 test: test-backend test-frontend
@@ -127,43 +136,61 @@ test-frontend: dev-image
 # runs it, plain `make coverage` only reports. Each floor sits about a
 # point under the measured value (backend 83.4%, frontend 58.6%; hosted
 # runs of one tree differed by a single line) and is only ever raised, at
-# each release at the latest. A lost test module or a .skip left behind
-# moves a half by more than that. `?=` takes a per-run override:
+# each release at the latest. A floor catches a large loss, such as a
+# test module that stopped running; a loss inside the margin passes
+# (about a point: some 40 of the frontend's 2,506 lines), so a skipped
+# test in a small file is not caught here. `?=` takes a per-run override:
 # make coverage-check COVERAGE_BACKEND_MIN_LINE=<percent>
 COVERAGE_BACKEND_MIN_LINE  ?= 82
 COVERAGE_FRONTEND_MIN_LINE ?= 57
+
+# One recipe per half, used by its reporting target and its checking
+# target: called with an argument it also fails under the floor. Each
+# target has the recipe itself, so the check never depends on which
+# other goals share the command line (make coverage verify measures
+# twice, once reporting and once checked).
+define COVERAGE_BACKEND
+$(COMPOSE) run --rm -T dev bash -c 'set -eo pipefail; cd backend; \
+	export CARGO_TARGET_DIR=target-cov; \
+	rm -rf ../coverage/backend; \
+	cargo llvm-cov clean --workspace; \
+	cargo llvm-cov --lib --bins --locked --no-report; \
+	mkdir -p ../coverage/backend; \
+	cargo llvm-cov report --lcov --output-path ../coverage/backend/lcov.info; \
+	cargo llvm-cov report --html --output-dir ../coverage/backend; \
+	cargo llvm-cov report | tee ../coverage/backend/summary.txt; \
+	chmod -R a+rX ../coverage/backend; \
+	$(if $(1),cargo llvm-cov report --fail-under-lines $(COVERAGE_BACKEND_MIN_LINE) >/dev/null \
+		|| { echo "coverage-check-backend: line coverage is under the floor of $(COVERAGE_BACKEND_MIN_LINE)%" >&2; exit 1; })'
+endef
+
+define COVERAGE_FRONTEND
+$(COMPOSE) run --rm -T dev bash -c \
+	'rm -rf coverage/frontend && tools/frontend-install.sh && cd frontend && npm run test -- --coverage \
+		$(if $(1),--coverage.thresholds.lines=$(COVERAGE_FRONTEND_MIN_LINE))'
+endef
 
 ## Run all tests instrumented; reports under coverage/backend and coverage/frontend
 coverage: coverage-backend coverage-frontend
 
 ## Measure backend coverage: the library's and the server binary's tests
 coverage-backend: dev-image
-	$(COMPOSE) run --rm -T dev bash -c 'set -eo pipefail; cd backend; \
-		export CARGO_TARGET_DIR=target-cov; \
-		rm -rf ../coverage/backend; \
-		cargo llvm-cov clean --workspace; \
-		cargo llvm-cov --lib --bins --locked --no-report; \
-		mkdir -p ../coverage/backend; \
-		cargo llvm-cov report --lcov --output-path ../coverage/backend/lcov.info; \
-		cargo llvm-cov report --html --output-dir ../coverage/backend; \
-		cargo llvm-cov report | tee ../coverage/backend/summary.txt; \
-		chmod -R a+rX ../coverage/backend; \
-		$(if $(COVERAGE_GATE),cargo llvm-cov report --fail-under-lines $(COVERAGE_BACKEND_MIN_LINE) >/dev/null \
-			|| { echo "coverage-backend: line coverage is under the floor of $(COVERAGE_BACKEND_MIN_LINE)%" >&2; exit 1; })'
+	$(call COVERAGE_BACKEND)
 
 ## Measure frontend coverage: every source file under frontend/src
 coverage-frontend: dev-image
-	$(COMPOSE) run --rm -T dev bash -c \
-		'rm -rf coverage/frontend && tools/frontend-install.sh && cd frontend && npm run test -- --coverage \
-			$(if $(COVERAGE_GATE),--coverage.thresholds.lines=$(COVERAGE_FRONTEND_MIN_LINE))'
+	$(call COVERAGE_FRONTEND)
 
 ## Run coverage and fail a half under its line floor (COVERAGE_BACKEND_MIN_LINE,
 ## COVERAGE_FRONTEND_MIN_LINE); coverage-check-backend and
 ## coverage-check-frontend run one half
-coverage-check coverage-check-backend coverage-check-frontend: COVERAGE_GATE := 1
-coverage-check: coverage
-coverage-check-backend: coverage-backend
-coverage-check-frontend: coverage-frontend
+coverage-check: coverage-check-backend coverage-check-frontend
+
+coverage-check-backend: dev-image
+	$(call COVERAGE_BACKEND,check)
+
+coverage-check-frontend: dev-image
+	$(call COVERAGE_FRONTEND,check)
 
 ## Print each half's coverage table as Markdown, for a CI job summary (host
 ## side: reads coverage/, writes nothing); COVERAGE_HALVES names the halves
@@ -215,20 +242,33 @@ version-check:
 ## SMOKE_IMAGE defaults to this checkout's compose build (docker compose
 ## config --images zenith); SMOKE_PORT and SMOKE_TIMEOUT override the
 ## script's defaults.
-smoke-boot: SMOKE_IMAGE ?= $(shell $(COMPOSE) config --images zenith 2>/dev/null)
-smoke-boot: SMOKE_ARGS = --image "$(SMOKE_IMAGE)" \
+SMOKE_COMPOSE_IMAGE = $(shell $(COMPOSE) config --images zenith 2>/dev/null)
+smoke-boot: SMOKE_IMAGE ?= $(SMOKE_COMPOSE_IMAGE)
+smoke-boot image-check: SMOKE_ARGS = --image "$(SMOKE_IMAGE)" \
 	$(if $(SMOKE_PORT),--port "$(SMOKE_PORT)") \
 	$(if $(SMOKE_TIMEOUT),--timeout "$(SMOKE_TIMEOUT)")
+define SMOKE_BOOT
+@if [ -z "$(SMOKE_IMAGE)" ]; then \
+	if [ -n "$(filter file override,$(origin SMOKE_IMAGE))" ]; then \
+		echo "$@: docker compose config --images zenith printed no image; set SMOKE_IMAGE" >&2; \
+	else \
+		echo "$@: SMOKE_IMAGE is set but empty ($(origin SMOKE_IMAGE)); name an image, or unset it for the compose build" >&2; \
+	fi; \
+	exit 1; \
+fi
+tools/smoke-boot.sh $(strip $(SMOKE_ARGS))
+endef
 smoke-boot:
-	@if [ -z "$(SMOKE_IMAGE)" ]; then \
-		if [ "$(origin SMOKE_IMAGE)" = file ]; then \
-			echo "smoke-boot: docker compose config --images zenith printed no image; set SMOKE_IMAGE" >&2; \
-		else \
-			echo "smoke-boot: SMOKE_IMAGE is set but empty ($(origin SMOKE_IMAGE)); name an image, or unset it for the compose build" >&2; \
-		fi; \
-		exit 1; \
-	fi
-	tools/smoke-boot.sh $(strip $(SMOKE_ARGS))
+	$(SMOKE_BOOT)
+
+## Build the production image, then smoke-boot that build. The smoke is
+## this target's recipe and the build its prerequisite, so a failed build
+## runs no smoke and an image left by an earlier build is never the one
+## checked. It always boots this checkout's compose build; SMOKE_IMAGE
+## names another image for smoke-boot only.
+image-check: override SMOKE_IMAGE = $(SMOKE_COMPOSE_IMAGE)
+image-check: build
+	$(SMOKE_BOOT)
 
 # gitleaks by its multi-arch index digest, bumped by hand (dependabot reads
 # no Makefile). Its rules are built into the release, extended by
@@ -344,11 +384,17 @@ lock-check:
 		git diff --stat HEAD -- Cargo.lock frontend/package-lock.json >&2; exit 1; }
 	@echo "lock-check: Cargo.lock and frontend/package-lock.json are as committed"
 
-## Run what the pull request checks run, in their order of cost: the
-## hooks, the secret scan, both test suites with their coverage floors,
-## lint, the Rust format check, the lockfiles, then the production image
-## build and its smoke boot. With make -k every part runs and reports.
-verify: format-check secret-scan coverage-check lint fmt-check lock-check build smoke-boot
+## Run the pull request checks on this checkout, one at a time in this
+## order: the hooks, the secret scan, both test suites with their coverage
+## floors, lint, the Rust format check, the production image build and the
+## smoke boot of that build, then the lockfiles, last so that it sees what
+## every earlier part left. With make -k a failing part does not stop the
+## others; only the smoke is skipped, when the build failed. It differs
+## from the hosted checks in three ways (docs/TESTING.md): the hooks run
+## on the host and may fix files in place, the secret scan reads the tree
+## unless SECRET_SCAN_RANGE names the branch's commits, and it measures
+## this checkout, not the merge with main.
+verify: format-check secret-scan coverage-check lint fmt-check image-check lock-check
 
 # ------------------------------------------------------------------------------
 # Cleanup
