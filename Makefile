@@ -336,12 +336,12 @@ lint-frontend: dev-image
 
 ## Fail when a build, test or install rewrote a lockfile: every target
 ## above reads the committed ones (--locked, npm ci). Host side: git. It
-## compares with the last commit, so commit an intended lockfile change
-## before running it.
+## compares the working files with the last commit (HEAD), staged or
+## not, so commit an intended lockfile change before running it.
 lock-check:
-	@git diff --exit-code -- Cargo.lock frontend/package-lock.json >/dev/null || { \
-		echo "lock-check: a lockfile differs from the committed one:" >&2; \
-		git diff --stat -- Cargo.lock frontend/package-lock.json >&2; exit 1; }
+	@git diff --exit-code HEAD -- Cargo.lock frontend/package-lock.json >/dev/null || { \
+		echo "lock-check: a lockfile differs from the last commit's:" >&2; \
+		git diff --stat HEAD -- Cargo.lock frontend/package-lock.json >&2; exit 1; }
 	@echo "lock-check: Cargo.lock and frontend/package-lock.json are as committed"
 
 ## Run what the pull request checks run, in their order of cost: the
