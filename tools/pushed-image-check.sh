@@ -12,15 +12,23 @@
 # Prints both digests either way; exits 1 when they differ, when the index
 # holds no single linux/<arch> image manifest, or when a read fails.
 #
+# --config-only stops before anything is read: it checks that the value
+# given as the booted build's config digest is one, prints it on stdout
+# and exits. A release runs it before the push, so a build that recorded
+# no digest stops there, and hands the printed value to the comparison.
+#
 # Usage:
 #   pushed-image-check.sh --pushed <repository@sha256:...> --arch <arch>
 #                         --expected-config <sha256:...> [--verbose]
+#   pushed-image-check.sh --config-only --expected-config <sha256:...>
 #
 # Options:
 #   --pushed <ref>               The pushed image index, by digest
 #   --arch <arch>                Architecture of the image manifest to select
 #                                (amd64, arm64)
 #   --expected-config <digest>   Config digest of the booted build
+#   --config-only                Check --expected-config, print it and exit;
+#                                takes no --pushed or --arch
 #   --verbose                    Print the index and the manifest read
 #   --help                       Show this help
 #
@@ -57,6 +65,7 @@ verbose() { if [[ "$VERBOSE" == "1" ]]; then log "$1"; fi; }
 PUSHED=""
 ARCH=""
 EXPECTED=""
+CONFIG_ONLY=0
 VERBOSE=0
 
 usage() {
@@ -89,6 +98,10 @@ while [[ $# -gt 0 ]]; do
     EXPECTED="$2"
     shift 2
     ;;
+  --config-only)
+    CONFIG_ONLY=1
+    shift
+    ;;
   --verbose)
     VERBOSE=1
     shift
@@ -101,16 +114,25 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ "$EXPECTED" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+  err "--expected-config must be sha256:<64 hex digits>, not '$EXPECTED'"
+  exit 1
+}
+if [[ "$CONFIG_ONLY" == "1" ]]; then
+  [[ -z "$PUSHED" && -z "$ARCH" ]] || {
+    err "--config-only takes no --pushed or --arch"
+    exit 1
+  }
+  log_ok "booted build's config $EXPECTED"
+  printf '%s\n' "$EXPECTED"
+  exit 0
+fi
 [[ "$PUSHED" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || {
   err "--pushed must be <repository>@sha256:<64 hex digits>, not '$PUSHED'"
   exit 1
 }
 [[ "$ARCH" =~ ^[a-z0-9]+$ ]] || {
   err "--arch must be an architecture name such as amd64, not '$ARCH'"
-  exit 1
-}
-[[ "$EXPECTED" =~ ^sha256:[0-9a-f]{64}$ ]] || {
-  err "--expected-config must be sha256:<64 hex digits>, not '$EXPECTED'"
   exit 1
 }
 for tool in docker jq; do

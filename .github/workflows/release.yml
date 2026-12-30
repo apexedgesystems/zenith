@@ -200,18 +200,21 @@ jobs:
       # The comparison after the push takes the booted build's config
       # digest from this build's metadata. A runner whose Docker leaves the
       # field out would stop a tag only after its image was pushed, so every
-      # run, a rehearsal included, stops here when it is missing.
+      # run, a rehearsal included, stops here when it is missing. The
+      # checker that makes the comparison says what a config digest is; the
+      # value it accepts here is the one the comparison is given.
       - name: The smoke build recorded its config digest
+        id: booted
         env:
-          BOOTED_CONFIG: ${{ fromJSON(steps.smoke_build.outputs.metadata)['containerimage.config.digest'] }}
+          RECORDED: ${{ fromJSON(steps.smoke_build.outputs.metadata)['containerimage.config.digest'] }}
         run: |
           docker version --format 'docker {{.Server.Version}}'
           docker info --format 'storage driver {{.Driver}}'
-          if ! printf '%s\n' "$BOOTED_CONFIG" | grep -Eqx 'sha256:[0-9a-f]{64}'; then
-            echo "::error::the smoke build's metadata has no containerimage.config.digest (read '$BOOTED_CONFIG'); a tag would fail after its push"
+          if ! config=$(tools/pushed-image-check.sh --config-only --expected-config "$RECORDED"); then
+            echo "::error::the smoke build's metadata has no containerimage.config.digest; a tag would fail after its push"
             exit 1
           fi
-          echo "booted build's config $BOOTED_CONFIG"
+          echo "config=$config" >> "$GITHUB_OUTPUT"
 
       - name: Smoke-boot the image
         run: make smoke-boot SMOKE_IMAGE=zenith-smoke:${{ matrix.arch }}
@@ -236,7 +239,7 @@ jobs:
         env:
           PUSHED: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
-          BOOTED_CONFIG: ${{ fromJSON(steps.smoke_build.outputs.metadata)['containerimage.config.digest'] }}
+          BOOTED_CONFIG: ${{ steps.booted.outputs.config }}
         run: tools/pushed-image-check.sh --pushed "$PUSHED" --arch "$ARCH" --expected-config "$BOOTED_CONFIG"
 
       - name: Record the digest
