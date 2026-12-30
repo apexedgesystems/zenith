@@ -80,11 +80,11 @@ dev: build
 
 # Every target that runs in the dev container builds its image first. With
 # nothing changed the build is a cache lookup of about a second; after an
-# edit to docker/dev.Dockerfile, or a pull that changed it, it is the
-# rebuild that a plain `compose run` would never make, which would go on
-# using the image built before.
+# edit to the Dockerfile's toolchain or dev stages, or a pull that changed
+# them, it is the rebuild that a plain `compose run` would never make,
+# which would go on using the image built before.
 
-## Build the dev image (docker/dev.Dockerfile), or find it unchanged
+## Build the dev image (the Dockerfile's dev target), or find it unchanged
 dev-image:
 	@$(COMPOSE) build --quiet dev
 

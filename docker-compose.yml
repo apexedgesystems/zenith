@@ -24,11 +24,12 @@ services:
     # The image carries its health check (zenith --health-check).
     restart: unless-stopped
 
-  # Development (build, test, lint, bench)
+  # Development (build, test, lint, bench): the dev stage of the same
+  # Dockerfile, so both images build on the same pinned toolchains
   dev:
     build:
       context: .
-      dockerfile: docker/dev.Dockerfile
+      target: dev
     volumes:
       - .:/build
     working_dir: /build

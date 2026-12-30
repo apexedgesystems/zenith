@@ -10,7 +10,6 @@ files: |
     config/|
     tools/|
     deploy/|
-    docker/|
     \.github/|
     (Cargo\.toml|
      Cargo\.lock|
@@ -121,9 +120,9 @@ repos:
       # are bumped by hand, tag and digest together (dependabot does not
       # read this file).
 
-      # Dockerfile and docker/dev.Dockerfile
+      # The Dockerfile: the runtime image's stages and the dev image's
       - id: hadolint
-        name: Lint Dockerfiles
+        name: Lint the Dockerfile
         language: docker_image
         entry: ghcr.io/hadolint/hadolint:v2.17.0@sha256:fcfb13bca1f605f3eb57d6afe57feb3451d1d4cbdfee1d3bdeeb3e7275b0f569 hadolint
         args:

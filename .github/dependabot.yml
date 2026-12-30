@@ -68,18 +68,12 @@ updates:
   # updates are the same tag rebuilt with security fixes, CI boots the
   # result, and a tag rebuilt again inside a cooldown withdraws the
   # pending update before anyone can merge it.
+  # One Dockerfile names each of them once, for the runtime image and
+  # the dev image alike, so one update moves both.
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
     groups:
       docker:
-        patterns: ["*"]
-
-  - package-ecosystem: docker
-    directory: /docker
-    schedule:
-      interval: weekly
-    groups:
-      docker-dev:
         patterns: ["*"]
