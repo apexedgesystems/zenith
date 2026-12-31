@@ -3,6 +3,7 @@
 
 pub(crate) mod auth;
 pub(crate) mod commands;
+pub(crate) mod param_encoding;
 pub(crate) mod prefs;
 pub(crate) mod storage;
 pub(crate) mod structs;
