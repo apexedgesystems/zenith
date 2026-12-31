@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTargets } from "../api/queries";
 import { useDialogs } from "../components/dialogs";
-import { fileToBase64 } from "../api/upload";
+import { fileToBase64, UPLOAD_CAP_MB } from "../api/upload";
 import { apiFetch } from "../api/apiFetch";
 
 /**
@@ -951,12 +951,21 @@ export default function OperationsPage({
               accept=".so"
               onChange={(e) => {
                 const f = e.target.files?.[0] || null;
-                if (f && f.size > 50 * 1024 * 1024) {
-                  void notify("File exceeds 50MB cap", "Library swap");
+                // Every pick replaces the selection and closes an open
+                // confirmation. A refused file leaves nothing selected,
+                // here or in the control, so an earlier file can never
+                // be sent under the refused file's name.
+                setConfirmSwap(false);
+                if (f && f.size > UPLOAD_CAP_MB * 1024 * 1024) {
+                  setSwapFile(null);
+                  e.target.value = "";
+                  void notify(
+                    `File exceeds ${UPLOAD_CAP_MB}MB cap`,
+                    "Library swap",
+                  );
                   return;
                 }
                 setSwapFile(f);
-                setConfirmSwap(false);
               }}
               className="text-xs flex-1"
             />

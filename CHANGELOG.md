@@ -314,6 +314,10 @@ architecture review; work before that is the v0.0.1 tag.
 - Command forms encode floating-point fields and refuse unsupported
   field types. Use Raw Mode for commands the form cannot encode.
   ([#49](https://github.com/apexedgesystems/zenith/pull/49))
+- Operations: picking a library file over the 50 MB cap clears the
+  selection. An earlier file stayed selected after the refusal, and
+  Hot-Swap Library sent it while the file control named the refused
+  one.
 
 ## v0.2.0 - 2026-09-27
 
