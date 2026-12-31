@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDialogs } from "../components/dialogs";
 import MultiChart from "../components/MultiChart";
 import { useTargets } from "../api/queries";
+import { linkState } from "../utils/targets";
 import PlotContextMenu from "../components/PlotContextMenu";
 import {
   type PlotDef,
@@ -44,8 +45,8 @@ export default function TelemetryPage({
   // down leaves Live at that read.
   const { data: targets } = useTargets();
   const link = targets?.find((t) => t.id === selectedTarget);
-  const linkUp = link?.connected ?? false;
-  const linkListening = !linkUp && (link?.listening ?? false);
+  const linkUp = linkState(link) === "connected";
+  const linkListening = linkState(link) === "listening";
   const streaming = connected && linkUp;
   const [sampleCount, setSampleCount] = useState(0);
   const [pickerFilter, setPickerFilter] = useState("");

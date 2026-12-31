@@ -6,6 +6,7 @@ pub mod config_manager;
 pub mod metrics;
 pub mod poll;
 pub mod registration;
+pub mod retired;
 pub mod sequence;
 pub mod session;
 pub mod stream_link;

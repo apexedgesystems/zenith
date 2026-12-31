@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { UPLOAD_CAP_MB } from "../api/upload";
 import { DialogProvider } from "../components/dialogs";
 import OperationsPage from "./Operations";
 import {
@@ -130,6 +131,43 @@ describe("Operations library swap", () => {
     await waitFor(() =>
       expect(within(row).getByText("Failed to read file")).toBeInTheDocument(),
     );
+    expect(server.sent.filter((r) => r.method === "POST")).toEqual([]);
+  });
+
+  it("drops the earlier file, and an open confirmation, when a file over the size cap is picked", async () => {
+    link = { connected: true, listening: false };
+    const { container } = renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("option", { name: "Motor #0 (0x00D000)" });
+    await user.selectOptions(screen.getByDisplayValue("-- select --"), [
+      "00D000",
+    ]);
+    const picker = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    await user.upload(picker, new File(["abc"], "motor.so"));
+    expect(screen.getByText(/^Selected: motor\.so/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Hot-Swap Library" }));
+    expect(
+      screen.getByRole("button", { name: "Confirm Swap" }),
+    ).toBeInTheDocument();
+
+    const oversized = new File(["abc"], "oversized.so");
+    Object.defineProperty(oversized, "size", {
+      value: UPLOAD_CAP_MB * 1024 * 1024 + 1,
+    });
+    await user.upload(picker, oversized);
+
+    const notice = await screen.findByRole("dialog", { name: "Library swap" });
+    expect(notice).toHaveTextContent("File exceeds 50MB cap");
+    // Nothing is left selected, on the page or in the file control, so
+    // there is no swap to confirm or to start.
+    expect(screen.queryByRole("button", { name: "Confirm Swap" })).toBeNull();
+    expect(screen.queryByText(/^Selected:/)).toBeNull();
+    expect(picker.value).toBe("");
+    expect(
+      screen.getByRole("button", { name: "Hot-Swap Library" }),
+    ).toBeDisabled();
     expect(server.sent.filter((r) => r.method === "POST")).toEqual([]);
   });
 });
