@@ -3,5 +3,6 @@
 
 pub(crate) mod auth;
 pub(crate) mod prefs;
+pub(crate) mod storage;
 pub(crate) mod structs;
 pub(crate) mod system;
