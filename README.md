@@ -386,8 +386,9 @@ make run
 Builds, tests and lint run inside Docker -- no local Rust or Node
 toolchain required. `make format` and `make format-check` run pre-commit
 on the host, where the cargo fmt hook needs `cargo` with rustfmt;
-`make smoke-boot` needs `docker`, `curl` and `jq` there, and
-`make secret-scan` `docker`, `git` and GNU `tar`. `make verify` runs
+`make smoke-boot` needs `docker`, `curl` and `jq` there,
+`make version-check` `jq`, and `make secret-scan` `docker`, `git` and
+GNU `tar`. `make verify` runs
 all of these, so it needs all of that, and it is not identical to the
 hosted checks: its hooks can fix files in place, and it scans the
 pull request's commits only when `SECRET_SCAN_RANGE` names them
@@ -760,11 +761,17 @@ regardless.
 
 The declared version lives in the workspace `Cargo.toml`;
 `frontend/package.json` and the two lockfiles, which record it too,
-must match it, and `make version-check` proves all four
-(`make version-check TAG=vX.Y.Z` also proves a tag). A release tag is
-`v` and a [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
-version, `vX.Y.Z` or `vX.Y.Z-<pre-release>` such as `vX.Y.Z-rc1`; the
-release workflow refuses any other tag.
+must match it. `make version-check` (host side: `jq`) compares
+`Cargo.toml`, `frontend/package.json` and the two places
+`frontend/package-lock.json` records the version, and
+`make version-check TAG=vX.Y.Z` also proves a tag. It does not read
+`Cargo.lock`: the locked builds do, so a test run, an image build or a
+release rehearsal fails on a `Cargo.lock` that is behind. A release
+tag is `v` and a
+[Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
+version, `vX.Y.Z` or `vX.Y.Z-<pre-release>` such as `vX.Y.Z-rc1`, of
+at most 128 characters (it is also the image tag); the release
+workflow refuses any other tag.
 [CHANGELOG.md](CHANGELOG.md) keeps an `Unreleased` section that each
 feature branch adds to; a release turns it into a `vX.Y.Z - date`
 section. Entries are written for the person upgrading: what changed
@@ -781,8 +788,10 @@ To cut a release:
      'cargo update --workspace && cd frontend && npm install --package-lock-only --ignore-scripts'
    ```
 
-   Without this the locked builds refuse the bump. Retitle the
-   changelog section and run `make version-check`.
+   Without this the locked builds refuse the bump (`Cargo.lock`) and
+   `make version-check` does (`frontend/package-lock.json`, which
+   `npm ci` would install from regardless). Retitle the changelog
+   section and run `make version-check`.
 
 2. Merge that change to main.
 3. Rehearse the merged commit: `gh workflow run release.yml --ref main`

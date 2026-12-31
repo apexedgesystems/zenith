@@ -218,11 +218,13 @@ coverage-summary:
 coverage-clean: dev-image
 	$(COMPOSE) run --rm -T dev rm -rf coverage backend/target-cov
 
-## Verify the declared version agrees everywhere (and with a tag:
-## make version-check TAG=v0.2.0). The release workflow runs this
-## before publishing.
+## Verify the declared version agrees in Cargo.toml and the frontend
+## package (and with a tag: make version-check TAG=v0.2.0). The release
+## workflow runs this before publishing. Host side: jq. TAG reaches the
+## script as one argument, spaces and all, so a malformed one is refused
+## whole.
 version-check:
-	tools/version-check.sh $(TAG)
+	tools/version-check.sh $(if $(TAG),'$(subst ','\'',$(TAG))')
 
 ## Boot a built image and check what it serves (tools/smoke-boot.sh;
 ## builds nothing), three times: as docker run does with no mounts and no
