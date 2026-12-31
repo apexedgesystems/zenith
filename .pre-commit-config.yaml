@@ -77,9 +77,10 @@ repos:
   # --------------------------------------
   # JS/TS/CSS/HTML/JSON/YAML/MD via Prettier
   # --------------------------------------
-  # The one prettier: the frontend package carries none, so there is no
-  # second version to disagree with this one. The mirror repository
-  # stopped at 3.1.0; the version that runs is the one named here.
+  # The mirror repository stopped at 3.1.0; the version that runs is the
+  # one named here. The frontend package locks the same version for
+  # `npm run format`, and the prettier-pin hook below fails when the two
+  # differ: move both in one commit (dependabot proposes the frontend's).
   - repo: https://github.com/pre-commit/mirrors-prettier
     rev: v3.1.0
     hooks:
@@ -88,6 +89,16 @@ repos:
         files: \.(ts|tsx|css|html|json|yaml|yml|md)$
         # Honor frontend/.prettierrc if present; otherwise prettier defaults
         exclude: ^frontend/dist/
+
+  - repo: local
+    hooks:
+      - id: prettier-pin
+        name: one prettier version (hook and frontend)
+        language: python
+        additional_dependencies: ["pyyaml==6.0.2"]
+        entry: python tools/prettier-pin-check.py
+        files: ^(\.pre-commit-config\.yaml|frontend/package-lock\.json|tools/prettier-pin-check\.py)$
+        pass_filenames: false
 
   # -----------------
   # Markdown linting

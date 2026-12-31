@@ -121,8 +121,6 @@ architecture review; work before that is the v0.0.1 tag.
   checkout, `make lint` also type-checks the frontend and allows no new
   ESLint warning, and `make coverage-check` fails under a line floor.
   ([#89](https://github.com/apexedgesystems/zenith/pull/89))
-- Frontend formatting moves from `npm run format` to `make format`.
-  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
 - Contributors: the pre-commit hooks also lint the Dockerfile, the shell
   scripts and the workflows from pinned images, so they need Docker, and
   a test left on `.only` fails the frontend run.
