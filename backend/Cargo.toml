@@ -9,7 +9,7 @@ description = "Real-time operations interface for Apex CSF applications"
 [dependencies]
 # Web framework
 axum = { version = "0.8", features = ["ws"] }
-tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "fs", "trace"] }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
