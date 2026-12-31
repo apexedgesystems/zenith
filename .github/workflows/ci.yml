@@ -4,10 +4,12 @@
 # Five jobs run side by side, so one failure hides nothing in the others,
 # and a sixth reports the verdict:
 #
-#   static       -- every pre-commit hook over the tree (make
-#                   format-check; a hook that would change a file fails
-#                   the job): formatting, Markdown, the Dockerfile, the
-#                   shell scripts and these workflows
+#   static       -- every pre-commit hook but cargo fmt over the tree
+#                   (make format-check; the hooks write their fixes to
+#                   the runner's checkout, and one that changes a file
+#                   fails the job): formatting, Markdown, the Dockerfile,
+#                   the shell scripts and these workflows. Rust
+#                   formatting is the backend job's
 #   backend      -- the Rust tests, instrumented, against the line floor
 #                   (make coverage-check-backend), clippy (make lint-backend),
 #                   cargo fmt (make fmt-check)
@@ -68,7 +70,7 @@ jobs:
 
       # cargo fmt is the backend job's (make fmt-check, in the dev image's
       # toolchain); the hook would run whatever rustfmt the runner carries.
-      - name: Every hook, check only
+      - name: Every hook but cargo fmt
         env:
           SKIP: cargo-fmt-local
         run: make format-check

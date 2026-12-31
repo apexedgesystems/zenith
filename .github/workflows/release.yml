@@ -102,12 +102,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "version $version (prerelease=$prerelease publish=$publish)"
 
-      # A tag publishes only a commit that main holds: main takes changes
-      # through pull requests, so the commit is one that was reviewed and
-      # merged. That says where the commit came from, not that its tree
-      # passed the pull request checks; the builds and the smoke below are
-      # what this run proves about it. A rehearsal may run from a branch;
-      # it says where its commit stands.
+      # A tag publishes only a commit reachable from main. That says where
+      # the commit stands and nothing more: not that it was reviewed, and
+      # not that its tree passed the pull request checks. The builds and
+      # the smoke below are what this run proves about it. A rehearsal may
+      # run from a branch; it says where its commit stands.
       - name: The commit is on main
         env:
           PUBLISH: ${{ steps.v.outputs.publish }}
@@ -186,8 +185,9 @@ jobs:
       # build's cached steps when its inputs, base images included,
       # resolve as they did here. No build cache is carried between runs:
       # each run starts from the base images, which are pinned by digest,
-      # and runs every step. The runner's own Docker and BuildKit are not
-      # pinned; they come with the runner image.
+      # and runs every step. Docker is not pinned: it comes with the
+      # runner image. Nor is BuildKit: setup-buildx pulls
+      # moby/buildkit:buildx-stable-1, a tag that moves.
       # On a tag, the step after the push compares the pushed image's
       # config with this build's, so a release stops if the two builds
       # differ for any reason.

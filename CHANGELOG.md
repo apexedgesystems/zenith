@@ -118,8 +118,8 @@ architecture review; work before that is the v0.0.1 tag.
   volume; `make clean-data` deletes the volume.
   ([#89](https://github.com/apexedgesystems/zenith/pull/89))
 - Building from source: `make verify` runs the pull request checks on a
-  checkout, `make lint` also type-checks the frontend and allows no new
-  ESLint warning, and `make coverage-check` fails under a line floor.
+  checkout, `make lint` also type-checks the frontend and fails past 25
+  ESLint warnings, and `make coverage-check` fails under a line floor.
   ([#89](https://github.com/apexedgesystems/zenith/pull/89))
 - Contributors: the pre-commit hooks also lint the Dockerfile, the shell
   scripts and the workflows from pinned images, so they need Docker, and

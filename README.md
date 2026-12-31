@@ -283,13 +283,19 @@ can mount `--tmpfs /var/lib/zenith` there instead.
 
 The image checks its own health: `zenith --health-check` asks the front
 door that `/etc/zenith/config.toml` and `ZENITH_PORT` declare, as the
-zenith user and without touching the data directory. While the
-container is starting, which is until its first passing check or 180 s,
-Docker 25 and later run the check every second, so `docker ps` shows a
-server that starts promptly as healthy about a second after it answers.
-After those 180 s, and on an older Docker throughout, the check runs
-every 10 s: a server still loading a large database then reads healthy
-up to that much later than it first answers. The image's health
+zenith user and without touching the data directory. Docker runs the
+check on a cadence and reports the container healthy at the first check
+that passes; the cadence is how often it looks, not a limit on how long
+a server takes to become healthy. While the container is starting,
+which is until its first passing check or 180 s, whichever comes first,
+failed checks do not count, and Docker Engine 25 and later run the
+check every second. From then on the check runs every 10 s and failed
+checks count, three in a row reading unhealthy; a first pass inside
+the 180 s ends that grace at once. So on Engine 25 and later a server
+that starts promptly shows as healthy in `docker ps` about a second
+after it answers. An older engine runs the check every 10 s from the
+start, and the same server shows as healthy up to that much later than
+it answers. The image's health
 check does not inherit the server's `--config` or `--port` arguments. To
 change the port, set `ZENITH_PORT` for both; if the server uses a
 different config or listen address, supply a matching container health

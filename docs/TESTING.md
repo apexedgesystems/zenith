@@ -10,7 +10,13 @@ container (`docker compose run dev`); no local Rust or Node toolchain
 is needed for them. `make format`, `make format-check` and
 `make coverage-summary` run on the host: the first two need
 `pre-commit`, Docker for the hooks that lint from an image, and a host
-`cargo` with rustfmt for the cargo fmt hook.
+`cargo` with rustfmt for the cargo fmt hook. They run every hook over
+the repository's tracked files. For the frontend source alone,
+`npm run format` in `frontend/` needs only the installed frontend
+packages and writes `src/`, files not yet tracked included. It runs the
+Prettier that `frontend/package-lock.json` locks, and the `prettier-pin`
+hook fails when that version and the one the Prettier hook installs
+differ, so an update moves both in one commit.
 
 | Target                   | What it does                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
@@ -100,10 +106,10 @@ that fails leaves no report behind.
 way and then fails a half whose line coverage is under its floor: 82%
 for the backend and 57% for the frontend, 1.4 and 1.6 points under the
 measured 83.4% and 58.6%. The floors are only ever raised. That margin
-is some 250 of the backend's counted lines and 40 of the frontend's, so
-a floor does not notice one skipped test in a small file; it notices a
-module that stopped running. To check against a higher floor for one
-run:
+is some 250 of the backend's counted lines and 40 of the frontend's
+2,506. A floor fails only a loss larger than its margin: any smaller
+loss passes, whether a skipped test or a whole small module that
+stopped running. To check against a higher floor for one run:
 
 ```bash
 make coverage-check COVERAGE_BACKEND_MIN_LINE=83 COVERAGE_FRONTEND_MIN_LINE=58
@@ -350,8 +356,10 @@ as it stood when the run started.
 one after another: the hooks, the secret scan, both coverage checks,
 lint, the Rust format check, the image build with its smoke boot, and
 the lockfile comparison last. `make -k verify` goes on past a failing
-part and reports each; the smoke is skipped when the build failed. It
-is not the hosted run:
+part to the parts that do not depend on it and reports each: the smoke
+is skipped when the build failed, and the coverage checks, lint and the
+Rust format check are skipped when the dev image did not build. It is
+not the hosted run:
 
 - The hooks run on the host with its `pre-commit`, and the formatting
   hooks fix what they find: a failing `make format-check` can leave
@@ -360,7 +368,8 @@ is not the hosted run:
 - The cargo fmt hook runs the host's rustfmt. The hosted Hooks job
   skips that hook, and both runs check Rust formatting with
   `make fmt-check` in the dev image.
-- The secret scan reads the tree. The hosted job also scans every
+- The secret scan reads the tree, and `SECRET_SCAN_RANGE` adds the
+  commits it names to that. The hosted job scans the tree and every
   commit of the pull request; for the same locally, in a full clone:
   `make -k verify SECRET_SCAN_RANGE=origin/main..HEAD` (the range scan's
   limits are under Secret scan, below).

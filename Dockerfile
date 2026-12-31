@@ -219,15 +219,19 @@ EXPOSE 8080
 # database before it serves, so startup grows with the database: 24 to
 # 30 s for 1.1 GB in the recorded amd64 runs, once 44.5 s under higher
 # load, and the bundled config lets it grow to 2 GiB. Failed
-# checks therefore count only after 180 s; a healthy server is reported
-# healthy at its first passing check, so the long period delays only the
-# verdict on a server that never answers. During those 180 s, until the
-# first pass, the check runs every second (start-interval; Docker 25 and
-# later), so a server that starts promptly reads healthy about a second
-# after it answers. Once the 180 s are over, and on an older daemon from
-# the start, the check runs at the ordinary 10 s interval: a server that
-# answers later than that reads healthy up to 10 s, plus the check's own
-# run time, after it does.
+# checks therefore do not count while the container is starting, which
+# is until its first passing check or 180 s, whichever comes first.
+# From then on they count, three in a row reading unhealthy: a pass
+# inside the 180 s ends the grace at once. A server is reported healthy
+# at its first passing check, so the long period delays only the verdict
+# on a server that never answers. The intervals are a cadence, how often
+# Docker looks, and put no bound on the time a server takes to become
+# healthy. While the container is starting, Docker Engine 25 and later
+# run the check every second (start-interval), so a server that starts
+# promptly reads healthy about a second after it answers; afterwards
+# the check runs every 10 s. An older engine runs it every 10 s from the
+# start: there a server reads healthy up to 10 s, plus the check's own
+# run time, after it answers.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=180s --start-interval=1s --retries=3 \
     CMD ["zenith-entrypoint", "--config", "/etc/zenith/config.toml", "--health-check"]
 

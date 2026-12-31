@@ -136,11 +136,10 @@ test-frontend: dev-image
 # runs it, plain `make coverage` only reports. Each floor sits a point or
 # two under the measured value (backend 83.4%, frontend 58.6%; hosted
 # runs of one tree differed by a single line) and is only ever raised, at
-# each release at the latest. A floor catches a large loss, such as a
-# test module that stopped running; a loss inside the margin passes
-# (some 250 of the backend's counted lines, 40 of the frontend's), so a
-# skipped test in a small file is not caught here. `?=` takes a per-run
-# override:
+# each release at the latest. A floor fails only a loss larger than its
+# margin (some 250 of the backend's counted lines, 40 of the frontend's
+# 2,506): any smaller loss passes, a skipped test and a whole small
+# module that stopped running alike. `?=` takes a per-run override:
 # make coverage-check COVERAGE_BACKEND_MIN_LINE=<percent>
 COVERAGE_BACKEND_MIN_LINE  ?= 82
 COVERAGE_FRONTEND_MIN_LINE ?= 57
@@ -368,8 +367,10 @@ lint-backend: dev-image
 	$(COMPOSE) run --rm -T dev bash -c \
 		'cd backend && cargo clippy --all-targets --locked -- -D warnings'
 
-# The ESLint warning budget is the count the tree has today, so a new
-# warning fails; lower it as warnings are fixed, never raise it.
+# ESLint may report this many warnings, the count the tree has today:
+# one more fails. It caps the total and does not know one warning from
+# another, so a new warning that replaces a fixed one passes. Lower it
+# as warnings are fixed, never raise it.
 ESLINT_MAX_WARNINGS := 25
 
 ## Lint the frontend: the TypeScript type check (tsc -b, src/ with its
@@ -402,12 +403,16 @@ verify-lock-check:
 ## order: the hooks, the secret scan, both test suites with their coverage
 ## floors, lint, the Rust format check, the production image build and the
 ## smoke boot of that build, then the lockfiles, last so that it sees what
-## every earlier part left. With make -k a failing part does not stop the
-## others; only the smoke is skipped, when the build failed. It differs
-## from the hosted checks in three ways (docs/TESTING.md): the hooks run
-## on the host and may fix files in place, the secret scan reads the tree
-## unless SECRET_SCAN_RANGE names the branch's commits, and it measures
-## this checkout, not the merge with main.
+## every earlier part left. Host side: pre-commit, cargo with rustfmt
+## (the cargo fmt hook), docker, git, curl, jq and GNU tar. With make -k
+## a failing part does not stop the parts that do not depend on it: the
+## smoke is skipped when the build failed, and the coverage checks, lint
+## and the Rust format check when the dev image did not build. It
+## differs from the hosted checks in three ways (docs/TESTING.md): the
+## hooks run on the host and may fix files in place, the secret scan
+## reads the tree and adds the branch's commits only when
+## SECRET_SCAN_RANGE names them, and it measures this checkout, not the
+## merge with main.
 verify: format-check secret-scan coverage-check lint fmt-check image-check verify-lock-check
 
 # ------------------------------------------------------------------------------
