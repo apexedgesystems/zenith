@@ -291,12 +291,10 @@ which is until its first passing check or 180 s, whichever comes first,
 failed checks do not count, and Docker Engine 25 and later run the
 check every second. From then on the check runs every 10 s and failed
 checks count, three in a row reading unhealthy; a first pass inside
-the 180 s ends that grace at once. So on Engine 25 and later a server
-that starts promptly shows as healthy in `docker ps` about a second
-after it answers. An older engine runs the check every 10 s from the
-start, and the same server shows as healthy up to that much later than
-it answers. The image's health
-check does not inherit the server's `--config` or `--port` arguments. To
+the 180 s ends that grace at once. The one-second interval is there so
+that a prompt start is reported sooner than the 10 s interval would
+report it. An older engine runs the check every 10 s from the start.
+The image's health check does not inherit the server's `--config` or `--port` arguments. To
 change the port, set `ZENITH_PORT` for both; if the server uses a
 different config or listen address, supply a matching container health
 check. The image carries only what the server and its entrypoint run:

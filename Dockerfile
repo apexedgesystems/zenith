@@ -227,11 +227,10 @@ EXPOSE 8080
 # on a server that never answers. The intervals are a cadence, how often
 # Docker looks, and put no bound on the time a server takes to become
 # healthy. While the container is starting, Docker Engine 25 and later
-# run the check every second (start-interval), so a server that starts
-# promptly reads healthy about a second after it answers; afterwards
-# the check runs every 10 s. An older engine runs it every 10 s from the
-# start: there a server reads healthy up to 10 s, plus the check's own
-# run time, after it answers.
+# run the check every second (start-interval), so that a prompt start is
+# reported sooner than the 10 s interval would report it; afterwards the
+# check runs every 10 s. An older engine runs it every 10 s from the
+# start.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=180s --start-interval=1s --retries=3 \
     CMD ["zenith-entrypoint", "--config", "/etc/zenith/config.toml", "--health-check"]
 
