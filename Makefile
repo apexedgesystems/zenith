@@ -31,7 +31,7 @@
 	coverage-check-backend coverage-check-frontend coverage-summary \
 	coverage-clean version-check smoke-boot secret-scan bench clean clean-data \
 	format format-check fmt-check lint lint-backend lint-frontend lock-check \
-	image-check verify hooks help
+	image-check verify verify-lock-check hooks help
 
 COMPOSE := docker compose
 
@@ -382,11 +382,21 @@ lint-frontend: dev-image
 ## above reads the committed ones (--locked, npm ci). Host side: git. It
 ## compares the working files with the last commit (HEAD), staged or
 ## not, so commit an intended lockfile change before running it.
-lock-check:
+define LOCK_CHECK
 	@git diff --exit-code HEAD -- Cargo.lock frontend/package-lock.json >/dev/null || { \
 		echo "lock-check: a lockfile differs from the last commit's:" >&2; \
 		git diff --stat HEAD -- Cargo.lock frontend/package-lock.json >&2; exit 1; }
 	@echo "lock-check: Cargo.lock and frontend/package-lock.json are as committed"
+endef
+
+lock-check:
+	$(LOCK_CHECK)
+
+# verify's own last step: the same comparison under a name no other goal
+# shares, so that make lock-check verify compares once at its place on
+# the command line and again after everything verify ran.
+verify-lock-check:
+	$(LOCK_CHECK)
 
 ## Run the pull request checks on this checkout, one at a time in this
 ## order: the hooks, the secret scan, both test suites with their coverage
@@ -398,7 +408,7 @@ lock-check:
 ## on the host and may fix files in place, the secret scan reads the tree
 ## unless SECRET_SCAN_RANGE names the branch's commits, and it measures
 ## this checkout, not the merge with main.
-verify: format-check secret-scan coverage-check lint fmt-check image-check lock-check
+verify: format-check secret-scan coverage-check lint fmt-check image-check verify-lock-check
 
 # ------------------------------------------------------------------------------
 # Cleanup
