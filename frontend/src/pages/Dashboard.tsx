@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import { isBadValue, type HealthRule } from "../utils/health";
+import { linkState } from "../utils/targets";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { deletePref, savePref, usePref } from "../api/queries";
 import {
@@ -608,8 +609,8 @@ export default function DashboardPage({
 }) {
   const queryClient = useQueryClient();
   const target = targets.find((t) => t.id === selectedTarget);
-  const isConnected = target?.connected ?? false;
-  const isListening = !isConnected && (target?.listening ?? false);
+  const isConnected = linkState(target) === "connected";
+  const isListening = linkState(target) === "listening";
 
   // Pipeline counters via the shared cache (atomic-snapshot endpoint,
   // no device I/O; 2 s).

@@ -3,6 +3,7 @@ import { useTargets } from "../api/queries";
 import { useDialogs } from "../components/dialogs";
 import { fileToBase64, UPLOAD_CAP_MB } from "../api/upload";
 import { apiFetch } from "../api/apiFetch";
+import { linkState } from "../utils/targets";
 
 /**
  * Operations Page (Phase 2 of the MVP roadmap).
@@ -113,12 +114,12 @@ export default function OperationsPage({
   const targetsData = useTargets().data;
   useEffect(() => {
     const t = (targetsData ?? []).find((x) => x.id === selectedTarget);
-    setConnected(!!t?.connected);
+    setConnected(linkState(t) === "connected");
   }, [targetsData, selectedTarget]);
   // A listening link is bound and waiting for its target: there is
   // nothing to connect, only a target to be heard.
   const link = targetsData?.find((t) => t.id === selectedTarget);
-  const listening = !link?.connected && !!link?.listening;
+  const listening = linkState(link) === "listening";
 
   useEffect(() => {
     if (!connected) {

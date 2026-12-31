@@ -42,7 +42,7 @@ differ, so an update moves both in one commit.
 
 The backend has 217 library tests and 53 in the server binary
 (`main.rs` and its modules); the library's harness runs in about 2.2 s
-and the binary's in about a second. The frontend has 158 tests in 21 files and
+and the binary's in about a second. The frontend has 160 tests in 21 files and
 runs in about 4 s. `make test` takes about a minute on a first run,
 most of it installing the frontend packages and starting the
 containers. These are the figures at the time of writing; the harnesses

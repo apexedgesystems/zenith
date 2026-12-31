@@ -12,7 +12,14 @@ import LoginPage from "./pages/Login";
 import Clock from "./components/Clock";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { useDialogs } from "./components/dialogs";
-import { type Target, formatBytes, formatCount } from "./utils/targets";
+import {
+  type LinkState,
+  type Target,
+  formatBytes,
+  formatCount,
+  linkIsUp,
+  linkState,
+} from "./utils/targets";
 import { useAllTargetStorage, useTargets } from "./api/queries";
 import { apiFetch } from "./api/apiFetch";
 import {
@@ -23,6 +30,13 @@ import {
 } from "./api/session";
 
 /* ----------------------------- Nav ----------------------------- */
+
+/** The sidebar's dot for each state of a target's link. */
+const LINK_DOT: Record<LinkState, { color: string; title: string }> = {
+  connected: { color: "var(--color-ok)", title: "Connected" },
+  listening: { color: "var(--color-warn)", title: "Listening for the target" },
+  down: { color: "var(--color-border)", title: "Disconnected" },
+};
 
 const NAV_ITEMS = [
   { path: "/", label: "Dashboard" },
@@ -386,7 +400,7 @@ function Shell() {
         // A listening link is up from our side and waits for its peer
         // to dial in or start sending; a connect call would find it
         // up and change nothing.
-        if (t.connected || t.listening) continue;
+        if (linkIsUp(t)) continue;
         if (inflight.has(t.id)) continue;
         const lastTry = cooldown.get(t.id) || 0;
         if (now - lastTry < 10_000) continue; // 10s cooldown after last attempt
@@ -618,19 +632,9 @@ function Shell() {
                   <div
                     className="w-1.5 h-1.5 rounded-full shrink-0"
                     style={{
-                      backgroundColor: t.connected
-                        ? "var(--color-ok)"
-                        : t.listening
-                          ? "var(--color-warn)"
-                          : "var(--color-border)",
+                      backgroundColor: LINK_DOT[linkState(t)].color,
                     }}
-                    title={
-                      t.connected
-                        ? "Connected"
-                        : t.listening
-                          ? "Listening for the target"
-                          : "Disconnected"
-                    }
+                    title={LINK_DOT[linkState(t)].title}
                   />
                   <span
                     className="text-[13px] font-semibold break-words min-w-0"
@@ -717,7 +721,7 @@ function Shell() {
               boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
             }}
           >
-            {targetMenu.target.connected || targetMenu.target.listening ? (
+            {linkIsUp(targetMenu.target) ? (
               <div
                 onClick={() => {
                   disconnectTarget(targetMenu.target.id);
