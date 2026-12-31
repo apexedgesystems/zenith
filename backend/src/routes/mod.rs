@@ -6,3 +6,4 @@ pub(crate) mod prefs;
 pub(crate) mod storage;
 pub(crate) mod structs;
 pub(crate) mod system;
+pub(crate) mod telemetry;
