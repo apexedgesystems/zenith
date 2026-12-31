@@ -318,6 +318,10 @@ architecture review; work before that is the v0.0.1 tag.
   selection. An earlier file stayed selected after the refusal, and
   Hot-Swap Library sent it while the file control named the refused
   one.
+- `DELETE /api/targets/{id}/telemetry/layouts/{layout_id}` deletes a
+  layout of that target only. It deleted the layout with that id
+  whichever target the request named. An id the target does not have
+  answers 404, where it answered 400 as a config-sourced layout.
 
 ## v0.2.0 - 2026-09-27
 

@@ -43,7 +43,7 @@ use crate::core::tprm;
 use crate::core::transport::{
     connect_answer, unsupported_op, ConnectAnswer, Protocol, ProtocolLink, PushTelemetryPacket,
 };
-use crate::storage::telemetry_db::{DbError, TelemetryDb};
+use crate::storage::telemetry_db::{DbError, LayoutDelete, TelemetryDb};
 
 /* ----------------------------- CLI ----------------------------- */
 
@@ -2860,17 +2860,20 @@ async fn delete_telemetry_layout(
     let db = st.db.clone();
     drop(st);
 
-    let deleted = db
-        .delete_layout(layout_id)
+    let outcome = db
+        .delete_layout(&id, layout_id)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}", e)))?;
 
-    if deleted {
-        Ok(Json(serde_json::json!({ "deleted": layout_id })))
-    } else {
-        Err((
+    match outcome {
+        LayoutDelete::Deleted => Ok(Json(serde_json::json!({ "deleted": layout_id }))),
+        LayoutDelete::ConfigSourced => Err((
             StatusCode::BAD_REQUEST,
             "Cannot delete config-sourced layout".to_string(),
-        ))
+        )),
+        LayoutDelete::NotFound => Err((
+            StatusCode::NOT_FOUND,
+            format!("Target '{}' has no layout {}", id, layout_id),
+        )),
     }
 }
 
@@ -8543,6 +8546,40 @@ mod tests {
             let (status, body) = server.call(request).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{label}: {body}");
         }
+    }
+
+    /// @test A layout is deleted only through the target it was saved
+    /// for. Another target's route answers 404 and leaves the layout in
+    /// place, and so does an id no layout has.
+    #[tokio::test]
+    async fn a_layout_is_deleted_only_through_its_own_target() {
+        let server = Server::new(TWO_TARGETS);
+        let id = server
+            .db
+            .save_layout("target-0", "Mine", "1x1", 30, &[])
+            .unwrap();
+        let delete = |target: &str, layout: i64| {
+            request(
+                Method::DELETE,
+                &format!("/api/targets/{target}/telemetry/layouts/{layout}"),
+                &[],
+                None,
+            )
+        };
+
+        let (status, body) = server.call(delete("target-1", id)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(
+            server.db.get_layouts("target-0").unwrap().len(),
+            1,
+            "another target's route deleted the layout"
+        );
+        let (status, body) = server.call(delete("target-0", id + 1_000)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        let (status, body) = server.call(delete("target-0", id)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(server.db.get_layouts("target-0").unwrap().is_empty());
     }
 
     /// @test The storage figures count what is stored: the server-wide

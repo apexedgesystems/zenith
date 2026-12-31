@@ -1590,6 +1590,17 @@ pub struct SavedLayout {
     pub plots: Vec<SavedPlot>,
 }
 
+/// What a layout delete did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutDelete {
+    Deleted,
+    /// The layout comes from the target's telemetry config, which the
+    /// database only mirrors, so it stays.
+    ConfigSourced,
+    /// The target has no layout with that id.
+    NotFound,
+}
+
 impl TelemetryDb {
     /// Synchronize config-sourced layouts with the target's telemetry
     /// config file: insert new, replace changed, delete config layouts
@@ -1830,20 +1841,22 @@ impl TelemetryDb {
         Ok(layout_id)
     }
 
-    /// Delete a user layout (refuses to delete config-sourced layouts).
-    pub fn delete_layout(&self, layout_id: i64) -> Result<bool, DbError> {
+    /// Delete one of a target's user layouts. A config-sourced layout is
+    /// left in place, and so is a layout that belongs to another target:
+    /// a layout id is looked up within the target that was named.
+    pub fn delete_layout(&self, target_id: &str, layout_id: i64) -> Result<LayoutDelete, DbError> {
         let conn = self.writer.lock().map_err(|_| DbError::Lock)?;
 
         let source: Option<String> = conn
             .query_row(
-                "SELECT source FROM telemetry_layouts WHERE id = ?1",
-                params![layout_id],
+                "SELECT source FROM telemetry_layouts WHERE id = ?1 AND target_id = ?2",
+                params![layout_id, target_id],
                 |row| row.get(0),
             )
             .optional()?;
 
         match source.as_deref() {
-            Some("config") => Ok(false), // Can't delete config-sourced layouts
+            Some("config") => Ok(LayoutDelete::ConfigSourced),
             Some(_) => {
                 conn.execute(
                     "DELETE FROM telemetry_plots WHERE layout_id = ?1",
@@ -1853,9 +1866,9 @@ impl TelemetryDb {
                     "DELETE FROM telemetry_layouts WHERE id = ?1",
                     params![layout_id],
                 )?;
-                Ok(true)
+                Ok(LayoutDelete::Deleted)
             }
-            None => Ok(false),
+            None => Ok(LayoutDelete::NotFound),
         }
     }
 }
@@ -2333,15 +2346,28 @@ mod tests {
         assert_eq!(layouts[0].plots[0].height, 200);
     }
 
-    /// @test delete_layout removes user layouts but refuses to remove
-    /// config-sourced layouts (returns false instead of deleting).
+    /// @test delete_layout removes a target's user layout, leaves a
+    /// config-sourced layout in place, and finds no layout under another
+    /// target's id or under an id nothing has.
     #[test]
     fn delete_user_layout_succeeds_but_config_layout_refuses() {
         let (_dir, db) = open_temp_db();
 
-        // User layout - should be deletable
+        // User layout: deletable, through its own target only.
         let user_id = db.save_layout("t1", "UserL", "1x1", 30, &[]).unwrap();
-        assert!(db.delete_layout(user_id).unwrap());
+        assert_eq!(
+            db.delete_layout("t2", user_id).unwrap(),
+            LayoutDelete::NotFound
+        );
+        assert_eq!(db.get_layouts("t1").unwrap().len(), 1);
+        assert_eq!(
+            db.delete_layout("t1", user_id + 1_000).unwrap(),
+            LayoutDelete::NotFound
+        );
+        assert_eq!(
+            db.delete_layout("t1", user_id).unwrap(),
+            LayoutDelete::Deleted
+        );
         assert!(db.get_layouts("t1").unwrap().is_empty());
 
         // Manually insert a config-sourced layout to simulate the seed path
@@ -2362,8 +2388,10 @@ mod tests {
             )
             .unwrap()
         };
-        // Should refuse and return false
-        assert!(!db.delete_layout(config_id).unwrap());
+        assert_eq!(
+            db.delete_layout("t1", config_id).unwrap(),
+            LayoutDelete::ConfigSourced
+        );
         assert_eq!(db.get_layouts("t1").unwrap().len(), 1);
     }
 
