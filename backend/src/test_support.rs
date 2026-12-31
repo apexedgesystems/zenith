@@ -20,10 +20,11 @@ use crate::core::metrics::TargetMetrics;
 use crate::core::session::{SessionPolicy, SessionStore};
 use crate::core::telemetry::TelemetrySample;
 use crate::core::transport::{Protocol, ProtocolLink};
+use crate::guards::RateLimiter;
 use crate::storage::telemetry_db::{AuditEntry, TelemetryDb};
 use crate::{
-    build_link, build_router, config, now_ms, protocol, AppState, RateLimiter, SharedState,
-    StorageVitals, TargetState,
+    build_link, build_router, config, now_ms, protocol, AppState, SharedState, StorageVitals,
+    TargetState,
 };
 
 /// Where every test request comes from.
