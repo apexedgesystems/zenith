@@ -220,10 +220,11 @@ coverage-clean: dev-image
 ## Verify the declared version agrees in Cargo.toml and the frontend
 ## package (and with a tag: make version-check TAG=v0.2.0). The release
 ## workflow runs this before publishing. Host side: jq. TAG reaches the
-## script as one argument, spaces and all, so a malformed one is refused
-## whole.
+## script as one argument exactly as given, spaces, quotes and dollar
+## signs included (make does not expand it), so a malformed one is
+## refused whole.
 version-check:
-	tools/version-check.sh $(if $(TAG),'$(subst ','\'',$(TAG))')
+	tools/version-check.sh $(if $(value TAG),'$(subst ','\'',$(value TAG))')
 
 ## Boot a built image and check what it serves (tools/smoke-boot.sh;
 ## builds nothing), three times: as docker run does with no mounts and no
