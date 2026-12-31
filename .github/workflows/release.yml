@@ -325,8 +325,10 @@ jobs:
           mkdir -p release
           cp image-manifest.txt release/
           # The attached compose file runs this release: its default image
-          # is this tag, where the repository's copy names latest.
-          sed "s|^\(    image: \${ZENITH_IMAGE:-.*/zenith\):latest}\$|\1:${VERSION}}|" \
+          # is the image this run published, under this repository's name
+          # and this tag, where the repository's copy names the canonical
+          # repository's latest. ZENITH_IMAGE still overrides it.
+          sed "s|^\(    image: \${ZENITH_IMAGE:-\)[^}]*}\$|\1${REGISTRY}/${IMAGE_NAME}:${VERSION}}|" \
             deploy/docker-compose.yml > release/docker-compose.yml
           if ! grep -Fqx "    image: \${ZENITH_IMAGE:-${REGISTRY}/${IMAGE_NAME}:${VERSION}}" release/docker-compose.yml; then
             echo "::error::deploy/docker-compose.yml has no default image line to point at ${VERSION}"
