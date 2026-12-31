@@ -49,19 +49,23 @@ architecture review; work before that is the v0.0.1 tag.
 - The image runs zenith as an unprivileged user (uid 10001) instead of
   root; its entrypoint hands an existing data volume to that user on
   first start. Started as root, the container needs CAP_SETUID and
-  CAP_SETGID, plus CAP_CHOWN while a hand-over is pending: `--cap-drop
-  ALL` alone stops with a message, and `--user 10001:10001` needs none of
-  them. Mounted config files must be readable by uid 10001, and mounted
-  target files and directories readable and searchable by it: the
-  server refuses to start on a target path it cannot read, naming the
-  path. A database outside `/var/lib/zenith`, and its directory, must be
-  writable by it; ports below 1024 cannot be bound on the host network.
+  CAP_SETGID, plus CAP_CHOWN while a hand-over is pending:
+  `--cap-drop ALL` alone stops with a message, and `--user 10001:10001`
+  needs none of them. Mounted config files must be readable by uid
+  10001, and mounted target files and directories readable and
+  searchable by it: the server refuses to start on a target path it
+  cannot read, naming the path. A database outside `/var/lib/zenith`,
+  and its directory, must be writable by it; ports below 1024 cannot be
+  bound on the host network.
   To roll back, run 0.2.0 on a handed-over volume with its own release's
-  compose file or Docker's default capabilities. Under this release's
+  compose file and `ZENITH_IMAGE=ghcr.io/apexedgesystems/zenith:v0.2.0`
+  (that file names `latest`), or with Docker's default capabilities.
+  Under this release's
   capability set 0.2.0 starts and reports healthy but cannot write its
   database: it runs as root and needs CAP_DAC_OVERRIDE to write files
   uid 10001 owns.
-  ([#69](https://github.com/apexedgesystems/zenith/pull/69))
+  ([#69](https://github.com/apexedgesystems/zenith/pull/69),
+  [#89](https://github.com/apexedgesystems/zenith/pull/89))
 - The image carries only what zenith runs: no apt, bash or wget, and
   none of grep, sed, find, diff, gzip or perl; dpkg and its database
   stay, so a scanner sees every package. Its health check is built in
@@ -77,9 +81,9 @@ architecture review; work before that is the v0.0.1 tag.
 
 - With auth on, the console signs in: a login page, a server-side
   session and Sign out. A session ends after `[auth] session_idle_min`
-  without operator input (default 30; 0 disables) and `[auth]
-  session_max_hours` after sign-in (default 10). Only operator input
-  renews it. The console warns before each limit; after an expiry it
+  without operator input (default 30; 0 disables) and
+  `[auth] session_max_hours` after sign-in (default 10). Only operator
+  input renews it. The console warns before each limit; after an expiry it
   asks for the password over the page it was on and resends nothing.
 - `GET`, `POST` and `DELETE /api/auth/session`, and
   `POST /api/auth/session/refresh`. Bearer-token clients are unchanged.
@@ -96,14 +100,34 @@ architecture review; work before that is the v0.0.1 tag.
 - Release images are smoke-tested on each supported architecture before
   publication.
   ([#53](https://github.com/apexedgesystems/zenith/pull/53))
-- Boot warns when the retention ladder is on and `[storage]
-  retention_hours` (other than 0) ends at or before `[storage.tiers]
-  mid_horizon_hours`: telemetry is deleted before it reaches the coarse
-  tier, which stays empty. The warning names both values.
+- Boot warns when the retention ladder is on and
+  `[storage] retention_hours` (other than 0) ends at or before
+  `[storage.tiers] mid_horizon_hours`: telemetry is deleted before it
+  reaches the coarse tier, which stays empty. The warning names both values.
   ([#70](https://github.com/apexedgesystems/zenith/pull/70))
 
 ### Changed
 
+- The compose file attached to a release defaults to that release's
+  image.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- The container reports healthy sooner during startup on Docker 25 and
+  later.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- `make clean` removes build output only and keeps the telemetry
+  volume; `make clean-data` deletes the volume.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- Building from source: `make verify` runs the pull request checks on a
+  checkout, `make lint` also type-checks the frontend and fails past 25
+  ESLint warnings, and `make coverage-check` fails under a line floor.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- Contributors: the pre-commit hooks also lint the Dockerfile, the shell
+  scripts and the workflows from pinned images, so they need Docker, and
+  a test left on `.only` fails the frontend run.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
+- The dev image is the `dev` target of the one `Dockerfile`;
+  `docker/dev.Dockerfile` is gone.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
 - The container runs with a read-only root filesystem: the compose files
   set it, and `docker run --read-only` works with the data volume.
   ([#69](https://github.com/apexedgesystems/zenith/pull/69))
@@ -138,6 +162,9 @@ architecture review; work before that is the v0.0.1 tag.
 
 ### Security
 
+- tokio moves to 1.53.3 (RUSTSEC-2026-0386); the server does not use
+  the affected interface.
+  ([#89](https://github.com/apexedgesystems/zenith/pull/89))
 - The preferences API rejects crafted JSON that could crash the server
   through a stack overflow (RUSTSEC-2026-0650).
   ([#84](https://github.com/apexedgesystems/zenith/pull/84))

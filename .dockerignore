@@ -14,3 +14,4 @@
 **/dist
 **/target
 **/target-*
+**/*.tsbuildinfo

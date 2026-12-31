@@ -22,6 +22,11 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
     css: false,
+    // A test left on .only fails the run. Vitest refuses .only by itself
+    // only where it detects CI, and the tests run in a container that
+    // carries no such sign, so a leftover .only would pass and silently
+    // skip the rest of its file.
+    allowOnly: false,
     // Measured only when asked (make coverage-frontend runs vitest with
     // --coverage). Every source file is listed, so a file no test loads
     // reports 0% instead of dropping out of the report.

@@ -3,11 +3,13 @@
 # version tag; rehearse the same steps on manual dispatch
 #
 # Jobs, in order:
-#   check    -- derive the version from the ref (v0.0.0-ci on dispatch),
-#               and on a tag prove it against the workspace Cargo.toml and
-#               the frontend package (tools/version-check.sh) and prove
-#               CHANGELOG.md has its section (tools/changelog-section.sh),
-#               before any build spends a minute
+#   check    -- derive the version from the ref (v0.0.0-ci on dispatch);
+#               a tag must name a commit that main holds, agree with the
+#               workspace Cargo.toml and the frontend package
+#               (tools/version-check.sh) and have its CHANGELOG.md section
+#               (tools/changelog-section.sh), before any build spends a
+#               minute. A rehearsal runs the same two scripts against the
+#               version the code declares
 #   build    -- one native image build per architecture (amd64, arm64),
 #               booted with its bundled config and checked (make
 #               smoke-boot) before anything is pushed, then built with SBOM
@@ -22,8 +24,12 @@
 #
 # Triggers:
 #   tag v*            -- full release: everything, then publish.
-#   workflow_dispatch -- everything except publish: a green rehearsal is
-#                        proof the next tag will publish.
+#   workflow_dispatch -- a rehearsal: the checks and both builds, with
+#                        nothing pushed. It proves the commit it ran on
+#                        builds, boots and records what the tag's
+#                        comparison reads; the push, that comparison and
+#                        the publish job run only on a tag. Rehearse the
+#                        commit to be tagged, on main, before tagging it.
 #
 # Runs are serialized: releases land one at a time.
 #
@@ -39,9 +45,9 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Each job states what it writes; nothing else can.
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
   group: release
@@ -54,7 +60,7 @@ env:
 jobs:
   check:
     name: Version and changelog
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -63,6 +69,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Full history: the check below asks whether main holds the commit.
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Derive the version
         id: v
@@ -70,6 +80,13 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             version="${GITHUB_REF_NAME}"      # v0.2.0, or v0.2.0-rc1 for a pre-release
             publish=true
+            # The tag becomes an image tag and is written into the released
+            # compose file, so it must be a version and the one the code
+            # declares. tools/version-check.sh holds both rules.
+            if ! reason=$(tools/version-check.sh "$version"); then
+              echo "::error::$reason"
+              exit 1
+            fi
           else
             version="v0.0.0-ci"               # rehearsal: same steps, throwaway version
             publish=false
@@ -85,13 +102,46 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "version $version (prerelease=$prerelease publish=$publish)"
 
-      - name: Tag agrees with the declared version
-        if: steps.v.outputs.publish == 'true'
-        run: tools/version-check.sh "${{ steps.v.outputs.version }}"
+      # A tag publishes only a commit reachable from main. That says where
+      # the commit stands and nothing more: not that it was reviewed, and
+      # not that its tree passed the pull request checks. The builds and
+      # the smoke below are what this run proves about it. A rehearsal may
+      # run from a branch; it says where its commit stands.
+      - name: The commit is on main
+        env:
+          PUBLISH: ${{ steps.v.outputs.publish }}
+        run: |
+          commit=$(git rev-parse 'HEAD^{commit}')
+          if git merge-base --is-ancestor "$commit" origin/main; then
+            echo "commit $commit is on main"
+          elif [ "$PUBLISH" = "true" ]; then
+            echo "::error::tag $GITHUB_REF_NAME names $commit, which is not on main; nothing is published"
+            exit 1
+          else
+            echo "::notice::rehearsal of $commit, which is not on main: rehearse the commit to be tagged before tagging it"
+          fi
 
-      - name: CHANGELOG has this version's section
-        if: steps.v.outputs.publish == 'true'
-        run: tools/changelog-section.sh "${{ steps.v.outputs.version }}" > /dev/null
+      # A tag was checked against the declared version above and must have
+      # its changelog section. A rehearsal has no tag: it proves the two
+      # declared versions agree and that the changelog has the section a
+      # tag of that version would publish.
+      - name: Declared version and its CHANGELOG section
+        env:
+          PUBLISH: ${{ steps.v.outputs.publish }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          if [ "$PUBLISH" = "true" ]; then
+            tools/changelog-section.sh "$VERSION" > /dev/null
+            echo "CHANGELOG.md has the section for $VERSION"
+          else
+            if ! declared=$(tools/version-check.sh); then
+              echo "::error::$declared"
+              exit 1
+            fi
+            declared=${declared#version }
+            tools/changelog-section.sh "v$declared" > /dev/null
+            echo "the code declares $declared and CHANGELOG.md has its section"
+          fi
 
   build:
     name: Build ${{ matrix.arch }}
@@ -99,15 +149,23 @@ jobs:
     strategy:
       matrix:
         include:
+          # Both runners are named by release, not by a moving label: the
+          # comparison after the push reads a field of the build metadata
+          # that depends on the runner's Docker.
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write # the push by digest, on a tag
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Login to GHCR
         if: needs.check.outputs.publish == 'true'
@@ -123,9 +181,14 @@ jobs:
       # The image is booted before anything is pushed. A push by digest
       # with attestations cannot also load the image into the runner's
       # daemon, so this build loads it first. The push build below runs
-      # the same Dockerfile again and reuses this build's cached steps
-      # when its inputs, base images included, resolve as they did here;
-      # on a tag, the step after the push compares the pushed image's
+      # the same Dockerfile again in the same builder and reuses this
+      # build's cached steps when its inputs, base images included,
+      # resolve as they did here. No build cache is carried between runs:
+      # each run starts from the base images, which are pinned by digest,
+      # and runs every step. Docker is not pinned: it comes with the
+      # runner image. Nor is BuildKit: setup-buildx pulls
+      # moby/buildkit:buildx-stable-1, a tag that moves.
+      # On a tag, the step after the push compares the pushed image's
       # config with this build's, so a release stops if the two builds
       # differ for any reason.
       - name: Build the image for the smoke boot
@@ -138,7 +201,25 @@ jobs:
           tags: zenith-smoke:${{ matrix.arch }}
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=${{ matrix.arch }}
+
+      # The comparison after the push takes the booted build's config
+      # digest from this build's metadata. A runner whose Docker leaves the
+      # field out would stop a tag only after its image was pushed, so every
+      # run, a rehearsal included, stops here when it is missing. The
+      # checker that makes the comparison says what a config digest is; the
+      # value it accepts here is the one the comparison is given.
+      - name: The smoke build recorded its config digest
+        id: booted
+        env:
+          RECORDED: ${{ fromJSON(steps.smoke_build.outputs.metadata)['containerimage.config.digest'] }}
+        run: |
+          docker version --format 'docker {{.Server.Version}}'
+          docker info --format 'storage driver {{.Driver}}'
+          if ! config=$(tools/pushed-image-check.sh --config-only --expected-config "$RECORDED"); then
+            echo "::error::the smoke build's metadata has no containerimage.config.digest; a tag would fail after its push"
+            exit 1
+          fi
+          echo "config=$config" >> "$GITHUB_OUTPUT"
 
       - name: Smoke-boot the image
         run: make smoke-boot SMOKE_IMAGE=zenith-smoke:${{ matrix.arch }}
@@ -152,8 +233,6 @@ jobs:
           provenance: mode=max
           sbom: true
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=${{ needs.check.outputs.publish }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
       # On a tag, the pushed linux/<arch> image's config digest must equal
       # the booted build's (its metadata's containerimage.config.digest); a
@@ -165,15 +244,16 @@ jobs:
         env:
           PUSHED: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
-          BOOTED_CONFIG: ${{ fromJSON(steps.smoke_build.outputs.metadata)['containerimage.config.digest'] }}
+          BOOTED_CONFIG: ${{ steps.booted.outputs.config }}
         run: tools/pushed-image-check.sh --pushed "$PUSHED" --arch "$ARCH" --expected-config "$BOOTED_CONFIG"
 
       - name: Record the digest
         if: needs.check.outputs.publish == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/${DIGEST#sha256:}"
 
       - name: Upload the digest
         if: needs.check.outputs.publish == 'true'
@@ -188,11 +268,16 @@ jobs:
     name: Manifest and release
     needs: [check, build]
     if: needs.check.outputs.publish == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: write # the GitHub release
+      packages: write # the manifest list and its tags
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Download the digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -211,7 +296,10 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
+      # bash by name, for pipefail: a failed inspect must fail the step,
+      # not leave an empty manifest file for the release to attach.
       - name: Create the manifest list
+        shell: bash
         working-directory: /tmp/digests
         env:
           VERSION: ${{ needs.check.outputs.version }}
@@ -235,7 +323,17 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           mkdir -p release
-          cp deploy/docker-compose.yml image-manifest.txt release/
+          cp image-manifest.txt release/
+          # The attached compose file runs this release: its default image
+          # is the image this run published, under this repository's name
+          # and this tag, where the repository's copy names the canonical
+          # repository's latest. ZENITH_IMAGE still overrides it.
+          sed "s|^\(    image: \${ZENITH_IMAGE:-\)[^}]*}\$|\1${REGISTRY}/${IMAGE_NAME}:${VERSION}}|" \
+            deploy/docker-compose.yml > release/docker-compose.yml
+          if ! grep -Fqx "    image: \${ZENITH_IMAGE:-${REGISTRY}/${IMAGE_NAME}:${VERSION}}" release/docker-compose.yml; then
+            echo "::error::deploy/docker-compose.yml has no default image line to point at ${VERSION}"
+            exit 1
+          fi
           tools/changelog-section.sh "${VERSION}" > release-notes.md
           (cd release && sha256sum -- * > SHA256SUMS)
           cat release/SHA256SUMS

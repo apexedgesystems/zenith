@@ -155,8 +155,8 @@ export default function OperationsPage({
         }[];
         // The executive is the entry that defines the pause action --
         // identified by what it can do, not by a hardcoded uid.
-        const exec = entries.find(
-          (c) => c.commands?.some((k) => k.name === EXEC_ACTIONS.PAUSE.name),
+        const exec = entries.find((c) =>
+          c.commands?.some((k) => k.name === EXEC_ACTIONS.PAUSE.name),
         );
         if (exec?.commands) {
           const opcodes: Record<string, string> = {};

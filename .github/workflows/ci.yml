@@ -1,21 +1,46 @@
 # ==============================================================================
-# CI -- Build, test, and lint on pull requests to main
+# CI -- the checks a pull request to main must pass
 #
-# The tests, lint and format check are Makefile targets, run inside the
-# dev Docker Compose service (Rust + Node). The tests run once,
-# instrumented (make coverage): the per-file coverage tables go to the job
-# summary and the report is uploaded as the coverage artifact (14 days).
-# The production image is built as a final step and booted as docker run
-# boots it with no mounts and no environment (make smoke-boot), so its
-# bundled config and demo targets are what boots; docs/TESTING.md lists
-# what the smoke checks it serves. A second job scans the tree and the
-# pull request's commits for secrets (make secret-scan, rules in
-# .gitleaks.toml).
+# Five jobs run side by side, so one failure hides nothing in the others,
+# and a sixth reports the verdict:
+#
+#   static       -- every pre-commit hook but cargo fmt over the tree
+#                   (make format-check; the hooks write their fixes to
+#                   the runner's checkout, and one that changes a file
+#                   fails the job): formatting, Markdown, the Dockerfile,
+#                   the shell scripts and these workflows. Rust
+#                   formatting is the backend job's
+#   backend      -- the Rust tests, instrumented, against the line floor
+#                   (make coverage-check-backend), clippy (make lint-backend),
+#                   cargo fmt (make fmt-check)
+#   frontend     -- the Vitest suite, instrumented, against the line floor
+#                   (make coverage-check-frontend), then the type check and
+#                   ESLint (make lint-frontend)
+#   image        -- the production image, built (make build) and booted as
+#                   docker run boots it with no mounts and no environment
+#                   (make smoke-boot); docs/TESTING.md lists what the smoke
+#                   checks it serves
+#   secret-scan  -- the tree and the pull request's commits (make
+#                   secret-scan, rules in .gitleaks.toml)
+#   gate         -- succeeds only when every job above succeeded. It is the
+#                   one check to require on main: a job that was skipped or
+#                   cancelled would count as passing if required by name.
+#
+# Every check is a Makefile target, so a developer runs the same targets
+# (make verify runs them all on a checkout; docs/TESTING.md says how
+# that differs from a run here). The tests and lint run inside the dev
+# Docker Compose service (Rust + Node). Each test job then writes its
+# coverage table to its job summary and uploads its report as an
+# artifact (coverage-backend, coverage-frontend; 14 days). Those two
+# steps run after a failure too, with what there is: a failing test
+# leaves no report, so the summary says so and nothing is uploaded.
 # ==============================================================================
 name: CI
 
-# Pull requests are the gate; a merged commit has already passed as
-# the PR it came from. Manual dispatch covers re-runs on demand.
+# Pull requests are the gate: a run checks the merge of the branch with
+# main as main stood when the run started. Nothing runs on a push to
+# main, so the commit a merge produces is checked only when dispatched
+# (manual dispatch takes any ref) or rehearsed by the release workflow.
 on:
   pull_request:
     branches: [main]
@@ -29,50 +54,129 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Test, Lint, Build
-    runs-on: ubuntu-latest
+  static:
+    name: Hooks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install pre-commit
+        run: pipx install pre-commit==4.1.0
+
+      # cargo fmt is the backend job's (make fmt-check, in the dev image's
+      # toolchain); the hook would run whatever rustfmt the runner carries.
+      - name: Every hook but cargo fmt
+        env:
+          SKIP: cargo-fmt-local
+        run: make format-check
+
+  backend:
+    name: Backend
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Build dev image
-        run: docker compose build dev
+        id: dev
+        run: make dev-image
 
-      # A failing test fails this step; -k lets the other half still run
-      # and write its report.
-      - name: Tests with coverage
-        run: make -k coverage
+      - name: Tests with coverage, against the line floor
+        run: make coverage-check-backend
 
       - name: Coverage summary
-        if: always()
-        run: make coverage-summary >> "$GITHUB_STEP_SUMMARY"
+        if: ${{ !cancelled() }}
+        run: make coverage-summary COVERAGE_HALVES=backend >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the coverage report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage
-          path: coverage/
+          name: coverage-backend
+          path: coverage/backend/
           retention-days: 14
 
-      - name: Lint
-        run: make lint
+      # The checks below do not depend on the tests: each runs whenever
+      # the dev image exists, so a failing test does not hide them.
+      - name: Clippy
+        if: ${{ !cancelled() && steps.dev.outcome == 'success' }}
+        run: make lint-backend
 
       - name: Cargo fmt check
+        if: ${{ !cancelled() && steps.dev.outcome == 'success' }}
         run: make fmt-check
 
+      - name: The lockfiles are as committed
+        if: ${{ !cancelled() }}
+        run: make lock-check
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build dev image
+        id: dev
+        run: make dev-image
+
+      - name: Tests with coverage, against the line floor
+        run: make coverage-check-frontend
+
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: make coverage-summary COVERAGE_HALVES=frontend >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-frontend
+          path: coverage/frontend/
+          retention-days: 14
+
+      - name: Type check and ESLint
+        if: ${{ !cancelled() && steps.dev.outcome == 'success' }}
+        run: make lint-frontend
+
+      - name: The lockfiles are as committed
+        if: ${{ !cancelled() }}
+        run: make lock-check
+
+  image:
+    name: Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - name: Build production image
-        run: docker compose build zenith
+        run: make build
 
       - name: Smoke-boot the production image
         run: make smoke-boot
 
   secret-scan:
     name: Secret scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     steps:
@@ -82,6 +186,7 @@ jobs:
           # Full history: the pull request's commits are scanned, not only
           # the tree they produce.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Scan the tree and the pull request's commits
         env:
@@ -92,4 +197,25 @@ jobs:
             make secret-scan SECRET_SCAN_RANGE="$BASE_SHA..$HEAD_SHA"
           else
             make secret-scan
+          fi
+
+  # The verdict. always() makes it run when a job above failed, was
+  # skipped or was cancelled, and it then fails: only "success" from every
+  # one of them passes.
+  gate:
+    name: gate
+    needs: [static, backend, frontend, image, secret-scan]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s\n' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if ! printf '%s\n' "$NEEDS" | jq -e 'length == 5 and all(.[]; .result == "success")' > /dev/null; then
+            echo "::error::not every job succeeded"
+            exit 1
           fi
