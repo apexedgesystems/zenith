@@ -8148,4 +8148,583 @@ mod tests {
             link.lock().await.disconnect();
         }
     }
+
+    /* ---- Routes over the database ---- */
+
+    /// Two apex targets, neither dialed.
+    const TWO_TARGETS: &str = r#"
+        [[targets]]
+        name = "apex"
+        host = "127.0.0.1"
+        port = 9
+        [[targets]]
+        name = "second"
+        host = "127.0.0.1"
+        port = 9
+    "#;
+
+    /// A response body read as JSON.
+    fn parsed(body: &str) -> serde_json::Value {
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"))
+    }
+
+    /// A stored sample of the given target.
+    fn sample_of(target: &str, channel: &str, timestamp_ms: u64, value: f64) -> TelemetrySample {
+        TelemetrySample {
+            target_id: Arc::from(target),
+            ..sample(channel, timestamp_ms, value)
+        }
+    }
+
+    /// The samples a history body lists: (timestamp, channel, value), in
+    /// the order given.
+    fn listed(body: &str, member: &str) -> Vec<(u64, String, f64)> {
+        parsed(body)[member]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {member} array: {body}"))
+            .iter()
+            .map(|s| {
+                (
+                    s["timestamp_ms"].as_u64().unwrap(),
+                    s["channel"].as_str().unwrap().to_string(),
+                    s["value"].as_f64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// @test The version route names the server and the package version
+    /// it was built from.
+    #[tokio::test]
+    async fn the_version_route_reports_the_package_version() {
+        let server = Server::new(APEX_TARGET);
+        let (status, body) = server.get("/api/version").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let version = parsed(&body);
+        assert_eq!(version["name"], "zenith");
+        assert_eq!(version["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    /// @test A preference is stored under its scope, kind and name, read
+    /// back as the JSON it was given, listed with its kind's others in
+    /// that scope only, and deleted once. A scope that is neither
+    /// "global" nor a live target, a kind or name that is not a lowercase
+    /// slug, and a value past 32 KB are refused and store nothing.
+    #[tokio::test]
+    async fn preferences_are_kept_listed_and_deleted_by_scope_kind_and_name() {
+        let server = Server::new(APEX_TARGET);
+        let put = |uri: &str, value: serde_json::Value| request(Method::PUT, uri, &[], Some(value));
+        let delete = |uri: &str| request(Method::DELETE, uri, &[], None);
+
+        for (uri, value) in [
+            (
+                "/api/prefs/global/dashboard/cards",
+                json!({ "order": ["a", "b"] }),
+            ),
+            ("/api/prefs/global/dashboard/summary", json!([1, 2])),
+            (
+                "/api/prefs/target:target-0/dashboard/cards",
+                json!("per target"),
+            ),
+        ] {
+            let (status, body) = server.call(put(uri, value)).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(parsed(&body), json!({ "saved": true }), "{uri}");
+        }
+
+        let (status, body) = server.get("/api/prefs/global/dashboard").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({ "prefs": { "cards": { "order": ["a", "b"] }, "summary": [1, 2] } })
+        );
+        let (status, body) = server.get("/api/prefs/target:target-0/dashboard").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), json!({ "prefs": { "cards": "per target" } }));
+        let (status, body) = server.get("/api/prefs/global/dashboard/cards").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), json!({ "order": ["a", "b"] }));
+
+        for existed in [true, false] {
+            let (status, body) = server
+                .call(delete("/api/prefs/global/dashboard/cards"))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(parsed(&body), json!({ "deleted": existed }));
+        }
+        let (status, body) = server.get("/api/prefs/global/dashboard/cards").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        for (label, uri, value, refusal) in [
+            (
+                "a target that does not exist",
+                "/api/prefs/target:target-9/dashboard/cards",
+                json!(1),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "a scope of neither form",
+                "/api/prefs/everyone/dashboard/cards",
+                json!(1),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "a kind that is not a slug",
+                "/api/prefs/global/Dashboard/cards",
+                json!(1),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "a name that is not a slug",
+                "/api/prefs/global/dashboard/my.cards",
+                json!(1),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "a value past 32 KB",
+                "/api/prefs/global/dashboard/big",
+                json!("x".repeat(32 * 1024)),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            let (status, body) = server.call(put(uri, value)).await;
+            assert_eq!(status, refusal, "{label}: {body}");
+        }
+        let (status, body) = server.get("/api/prefs/global/Dashboard").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (_, body) = server.get("/api/prefs/global/dashboard").await;
+        assert_eq!(
+            parsed(&body),
+            json!({ "prefs": { "summary": [1, 2] } }),
+            "a refused write stored something"
+        );
+    }
+
+    /// @test Stored samples are read back for their own target only, in
+    /// time order: every channel or one, inside a time range, and at
+    /// most the newest `limit` of the window. The CSV route gives the
+    /// same rows as text under a file name carrying the target, and the
+    /// latest route gives each channel's newest sample. Each of the three
+    /// answers 404 for a target that does not exist.
+    #[tokio::test]
+    async fn stored_samples_are_read_by_target_channel_range_and_limit() {
+        let server = Server::new(TWO_TARGETS);
+        server
+            .db
+            .insert_batch(&[
+                sample("A.x", 1_000, 1.0),
+                sample("A.x", 2_000, 2.0),
+                sample("A.y", 2_500, 20.5),
+                sample("A.x", 3_000, 3.0),
+                sample_of("target-1", "B.z", 2_000, 9.0),
+            ])
+            .unwrap();
+        let row = |t: u64, channel: &str, value: f64| (t, channel.to_string(), value);
+        let history = "/api/targets/target-0/telemetry/history";
+
+        let (status, body) = server.get(history).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body)["count"], 4);
+        assert_eq!(
+            listed(&body, "samples"),
+            [
+                row(1_000, "A.x", 1.0),
+                row(2_000, "A.x", 2.0),
+                row(2_500, "A.y", 20.5),
+                row(3_000, "A.x", 3.0),
+            ]
+        );
+        for (query, expected) in [
+            (
+                "channel=A.x",
+                vec![
+                    row(1_000, "A.x", 1.0),
+                    row(2_000, "A.x", 2.0),
+                    row(3_000, "A.x", 3.0),
+                ],
+            ),
+            (
+                "start_ms=2000&end_ms=2500",
+                vec![row(2_000, "A.x", 2.0), row(2_500, "A.y", 20.5)],
+            ),
+            (
+                "limit=2",
+                vec![row(2_500, "A.y", 20.5), row(3_000, "A.x", 3.0)],
+            ),
+            ("channel=A.x&limit=1", vec![row(3_000, "A.x", 3.0)]),
+            ("channel=B.z", vec![]),
+        ] {
+            let (status, body) = server.get(&format!("{history}?{query}")).await;
+            assert_eq!(status, StatusCode::OK, "{query}: {body}");
+            assert_eq!(listed(&body, "samples"), expected, "{query}");
+        }
+        let (_, body) = server.get("/api/targets/target-1/telemetry/history").await;
+        assert_eq!(listed(&body, "samples"), [row(2_000, "B.z", 9.0)]);
+
+        let app = build_router(server.state.clone(), &[], 50).layer(MockConnectInfo(CLIENT));
+        let response = app
+            .oneshot(request(
+                Method::GET,
+                "/api/targets/target-0/telemetry/csv?channel=A.x&start_ms=2000",
+                &[],
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/csv");
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"target-0_telemetry.csv\""
+        );
+        let csv = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&csv),
+            "timestamp_ms,channel,value\n2000,A.x,2\n3000,A.x,3\n"
+        );
+
+        let (status, body) = server.get("/api/targets/target-0/telemetry/latest").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut latest = listed(&body, "channels");
+        latest.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(latest, [row(3_000, "A.x", 3.0), row(2_500, "A.y", 20.5)]);
+
+        for route in ["history", "latest", "csv"] {
+            let (status, body) = server
+                .get(&format!("/api/targets/target-9/telemetry/{route}"))
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{route}: {body}");
+        }
+    }
+
+    /// @test A layout saved for a target is listed with the channels its
+    /// dictionaries cannot produce, exported in the telemetry.json form
+    /// with only the plot options it set, and deleted by its id. A name a
+    /// config-sourced layout already holds is refused with 409, a
+    /// config-sourced layout is not deleted, and each route answers 404
+    /// for a target that does not exist.
+    #[tokio::test]
+    async fn a_saved_layout_is_listed_exported_and_deleted() {
+        let server = Server::new(APEX_TARGET);
+        let layouts = "/api/targets/target-0/telemetry/layouts";
+        let curated: crate::core::config_manager::TelemetryConfig = serde_json::from_value(json!({
+            "layouts": [{ "name": "Curated", "plots": [{ "title": "c", "channels": ["A.x"] }] }]
+        }))
+        .unwrap();
+        assert_eq!(server.db.seed_layouts("target-0", &curated).unwrap(), 1);
+
+        let (status, body) = server
+            .post(
+                &format!("{layouts}/save"),
+                json!({
+                    "name": "Mine",
+                    "grid": "2x1",
+                    "time_window_s": 60,
+                    "plots": [
+                        {
+                            "title": "Speed",
+                            "channels": ["A.x", "A.y"],
+                            "height": 200,
+                            "position": [0, 1],
+                            "y_min": -1.5,
+                            "y_label": "m/s"
+                        },
+                        { "title": "Bare", "channels": [], "height": 180, "position": [1, 0] }
+                    ]
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let saved = parsed(&body);
+        assert_eq!(saved["name"], "Mine");
+        let id = saved["id"].as_i64().expect("the saved layout's id");
+
+        let (status, body) = server.get(layouts).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let list = parsed(&body);
+        let mine = list["layouts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["name"] == "Mine")
+            .unwrap_or_else(|| panic!("the saved layout is not listed: {body}"));
+        assert_eq!(
+            (
+                &mine["id"],
+                &mine["source"],
+                &mine["grid"],
+                &mine["time_window_s"]
+            ),
+            (&json!(id), &json!("user"), &json!("2x1"), &json!(60))
+        );
+        // No dictionary is loaded, so every channel is one it cannot produce.
+        assert_eq!(mine["unknown_channels"], json!(["A.x", "A.y"]));
+
+        let (status, body) = server.get(&format!("{layouts}/export")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let export = parsed(&body);
+        let mine = export["layouts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["name"] == "Mine")
+            .unwrap_or_else(|| panic!("the saved layout is not exported: {body}"));
+        assert_eq!(
+            mine,
+            &json!({
+                "name": "Mine",
+                "grid": "2x1",
+                "timeWindowS": 60,
+                "plots": [
+                    {
+                        "title": "Speed",
+                        "channels": ["A.x", "A.y"],
+                        "height": 200,
+                        "position": [0, 1],
+                        "yMin": -1.5,
+                        "yLabel": "m/s"
+                    },
+                    { "title": "Bare", "channels": [], "height": 180, "position": [1, 0] }
+                ]
+            })
+        );
+
+        let (status, body) = server
+            .post(
+                &format!("{layouts}/save"),
+                json!({ "name": "Curated", "plots": [] }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let config_id = server
+            .db
+            .get_layouts("target-0")
+            .unwrap()
+            .into_iter()
+            .find(|l| l.source == "config")
+            .expect("the config-sourced layout")
+            .id;
+        let delete = |uri: String| request(Method::DELETE, &uri, &[], None);
+        let (status, body) = server.call(delete(format!("{layouts}/{config_id}"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, body) = server.call(delete(format!("{layouts}/{id}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), json!({ "deleted": id }));
+        let names: Vec<String> = server
+            .db
+            .get_layouts("target-0")
+            .unwrap()
+            .into_iter()
+            .map(|l| l.name)
+            .collect();
+        assert_eq!(names, ["Curated"]);
+
+        let missing = "/api/targets/target-9/telemetry/layouts";
+        for (label, request) in [
+            ("list", request(Method::GET, missing, &[], None)),
+            (
+                "export",
+                request(Method::GET, &format!("{missing}/export"), &[], None),
+            ),
+            (
+                "save",
+                request(
+                    Method::POST,
+                    &format!("{missing}/save"),
+                    &[],
+                    Some(json!({ "name": "x", "plots": [] })),
+                ),
+            ),
+            ("delete", delete(format!("{missing}/{config_id}"))),
+        ] {
+            let (status, body) = server.call(request).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{label}: {body}");
+        }
+    }
+
+    /// @test The storage figures count what is stored: the server-wide
+    /// route gives every target's samples, the audit rows and the tier
+    /// settings in force, and a target's route gives its own samples,
+    /// channels and time span, 404 for a target that does not exist.
+    #[tokio::test]
+    async fn the_storage_figures_count_what_is_stored() {
+        let server = Server::new(TWO_TARGETS);
+        server
+            .db
+            .insert_batch(&[
+                sample("A.x", 10_000, 1.0),
+                sample("A.y", 12_000, 2.0),
+                sample("A.x", 15_000, 3.0),
+                sample_of("target-1", "B.z", 11_000, 9.0),
+            ])
+            .unwrap();
+        record_audit(&server.db, "operator", "noop", None, None, "ok", None);
+
+        let (status, body) = server.get("/api/telemetry/stats").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stats = parsed(&body);
+        assert_eq!(stats["total_samples"], 4);
+        assert_eq!(stats["audit_rows"], 1);
+        assert!(stats["db_size_bytes"].as_u64().unwrap() > 0, "{body}");
+        assert_eq!(stats["projected_secs_to_cap"], json!(null));
+        let tiers = server.state.read().await.config.storage.tiers;
+        assert_eq!(stats["tiers"]["enabled"], json!(tiers.enabled));
+        assert_eq!(
+            stats["tiers"]["mid_bucket_seconds"],
+            json!(tiers.mid_bucket_seconds)
+        );
+
+        let (status, body) = server.get("/api/targets/target-0/storage").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stats = parsed(&body);
+        assert_eq!(
+            (
+                &stats["sample_count"],
+                &stats["channel_count"],
+                &stats["oldest_ms"],
+                &stats["newest_ms"],
+                &stats["span_seconds"]
+            ),
+            (
+                &json!(3),
+                &json!(2),
+                &json!(10_000),
+                &json!(15_000),
+                &json!(5)
+            )
+        );
+        let (status, body) = server.get("/api/targets/target-9/storage").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    /// @test Deleting a target's data removes its samples and no other
+    /// target's, and is audited under the actor with the count removed;
+    /// for a target that does not exist it answers 404 and writes no
+    /// audit row.
+    #[tokio::test]
+    async fn deleting_a_targets_data_leaves_the_other_targets_and_is_audited() {
+        let server = Server::new(TWO_TARGETS);
+        server
+            .db
+            .insert_batch(&[
+                sample("A.x", 1_000, 1.0),
+                sample("A.x", 2_000, 2.0),
+                sample_of("target-1", "B.z", 2_000, 9.0),
+            ])
+            .unwrap();
+        let delete = |id: &str| {
+            request(
+                Method::POST,
+                &format!("/api/targets/{id}/storage/delete"),
+                &[],
+                None,
+            )
+        };
+
+        let (status, body) = server.call(delete("target-9")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(server.audit().is_empty());
+
+        let (status, body) = server.call(delete("target-0")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), json!({ "deleted": 2, "target": "target-0" }));
+        assert_eq!(server.db.target_stats("target-0").unwrap().sample_count, 0);
+        assert_eq!(server.db.target_stats("target-1").unwrap().sample_count, 1);
+        let audit = server.audit();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(
+            (
+                audit[0].actor.as_str(),
+                audit[0].action.as_str(),
+                audit[0].target_id.as_deref(),
+                audit[0].detail.as_deref(),
+                audit[0].status.as_str(),
+                audit[0].source_ip.as_deref(),
+            ),
+            (
+                "operator",
+                "delete_target_data",
+                Some("target-0"),
+                Some("deleted=2"),
+                "ok",
+                Some("127.0.0.1"),
+            )
+        );
+    }
+
+    /// @test The audit route lists entries newest first, a page at a
+    /// time: `limit` entries from `offset`, a hundred when no limit is
+    /// given.
+    #[tokio::test]
+    async fn the_audit_log_is_listed_newest_first_a_page_at_a_time() {
+        let server = Server::new(APEX_TARGET);
+        for n in 0..105 {
+            record_audit(
+                &server.db,
+                "operator",
+                &format!("action-{n}"),
+                Some("target-0"),
+                None,
+                "ok",
+                None,
+            );
+        }
+        let actions = |body: &str| -> Vec<String> {
+            parsed(body)["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["action"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let (status, body) = server.get("/api/audit").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let page = actions(&body);
+        assert_eq!(page.len(), 100);
+        assert_eq!(
+            (page[0].as_str(), page[99].as_str()),
+            ("action-104", "action-5")
+        );
+
+        let (status, body) = server.get("/api/audit?limit=2&offset=3").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(actions(&body), ["action-101", "action-100"]);
+        let entry = &parsed(&body)["entries"][0];
+        assert_eq!(
+            (&entry["actor"], &entry["target_id"], &entry["status"]),
+            (&json!("operator"), &json!("target-0"), &json!("ok"))
+        );
+    }
+
+    /// @test The metrics route gives every target its pipeline counters
+    /// and its link's state.
+    #[tokio::test]
+    async fn the_metrics_route_reports_each_target_with_its_link_state() {
+        let server = Server::new(TWO_TARGETS);
+        {
+            let st = server.state.read().await;
+            st.targets["target-1"]
+                .connected
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        let (status, body) = server.get("/api/metrics").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let metrics = parsed(&body);
+        let targets = metrics["targets"].as_object().unwrap();
+        assert_eq!(targets.len(), 2, "{body}");
+        assert_eq!(
+            (
+                &targets["target-0"]["connected"],
+                &targets["target-0"]["listening"],
+                &targets["target-1"]["connected"]
+            ),
+            (&json!(false), &json!(false), &json!(true))
+        );
+        assert_eq!(targets["target-0"]["decoded_samples"], 0);
+        assert_eq!(targets["target-0"]["last_sample_age_ms"], json!(null));
+    }
 }
