@@ -1,0 +1,4 @@
+//! The HTTP handlers, one module per responsibility. `build_router` in
+//! main.rs gives each its path.
+
+pub(crate) mod auth;
