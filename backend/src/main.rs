@@ -1,11 +1,17 @@
 //! Zenith - Real-time operations interface
 //!
 //! REST API + WebSocket server for commanding and monitoring Apex CSF applications.
+//!
+//! This file holds the command line, the server's state and how boot
+//! builds it, the router, connect admission and shutdown. The handlers
+//! are in `routes/`, one module per responsibility, and the two layers
+//! in front of them in `guards.rs`.
 
 // The server runs on the library crate's modules: they compile once, in
 // the library, and their tests run in its harness. This import is what
 // `crate::config` and the other `crate::` paths below name, and this
-// binary's own test harness holds only tests written in this file.
+// binary's own test harness holds only the tests written in this file and
+// in its modules below.
 use zenith::{config, core, protocol, storage};
 
 mod guards;
@@ -237,7 +243,7 @@ struct StorageVitals {
 
 type AppState = Arc<RwLock<SharedState>>;
 
-/* ----------------------------- Handlers ----------------------------- */
+/* ----------------------------- Targets: links, artifacts, connect ----------------------------- */
 
 /// Build the link a target's declared protocol asks for.
 fn build_link(
@@ -667,7 +673,7 @@ async fn do_connect_target(
     Ok(answer)
 }
 
-/* ----------------------------- Telemetry History ----------------------------- */
+/* ----------------------------- Helpers the routes share ----------------------------- */
 
 /// Run a blocking TelemetryDb operation on tokio's blocking pool.
 /// Range scans, CSV export, downsample, and trims touch disk for
@@ -690,16 +696,12 @@ where
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")))
 }
 
-/* ----------------------------- Browser Sessions ----------------------------- */
-
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
-
-/* ----------------------------- Audit Log ----------------------------- */
 
 /// Best-effort audit logger. Errors are logged but don't propagate -- an
 /// audit failure must not block the operator action.
@@ -1756,7 +1758,7 @@ mod tests {
         assert_eq!(latest(&db), ["New.y"]);
     }
 
-    /* ---- Request numbers ---- */
+    /* ---- Path uids ---- */
 
     /// @test A uid in a route path is hex digits, with or without the 0x
     /// prefix, as the console writes it there (a manifest fullUid
@@ -2028,7 +2030,7 @@ mod tests {
         );
     }
 
-    /* ---- Byte order, passwords, uploads, audit, tickets, writers, trim ---- */
+    /* ---- Passwords and sample writers ---- */
 
     /// @test `--hash-password` hashes the password as typed, only the
     /// line ending removed, since sign-in compares the password exactly
