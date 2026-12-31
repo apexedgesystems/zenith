@@ -24,6 +24,7 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::broadcast;
 use tokio::time::{timeout, Duration};
 
+use crate::core::retired::RetiredTasks;
 use crate::core::transport::{ClientError, Protocol, PushTelemetryPacket};
 use crate::protocol::{ccsds_spp, ccsds_tm, slip};
 
@@ -447,7 +448,7 @@ pub struct StreamLink {
     /// connect aborted but has not yet seen finish (a connect dropped
     /// while it waits leaves them here). The next connect waits for
     /// them before it starts a new connection.
-    retired: Vec<tokio::task::JoinHandle<()>>,
+    retired: RetiredTasks,
     /// A live peer: a dialed stream, an accepted session, or a UDP
     /// target heard since bind.
     connected: Arc<AtomicBool>,
@@ -592,7 +593,7 @@ impl StreamLink {
             listening: Arc::new(AtomicBool::new(false)),
             reader_handle: None,
             init_handle: None,
-            retired: Vec::new(),
+            retired: RetiredTasks::new(),
             connected: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
         }
@@ -627,13 +628,7 @@ impl StreamLink {
         // cancellation error, the expected outcome.
         self.retired.extend(self.reader_handle.take());
         self.retired.extend(self.init_handle.take());
-        for h in &self.retired {
-            h.abort();
-        }
-        while let Some(h) = self.retired.last_mut() {
-            let _ = h.await;
-            self.retired.pop();
-        }
+        self.retired.finish().await;
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let conn_flag = self.connected.clone();
         let gen_flag = self.generation.clone();
@@ -867,8 +862,7 @@ impl StreamLink {
             .into_iter()
             .flatten()
         {
-            h.abort();
-            self.retired.push(h);
+            self.retired.retire(h);
         }
         tracing::info!("Disconnected ({})", self.protocol.name());
     }

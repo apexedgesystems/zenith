@@ -33,6 +33,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::timeout;
 
+use crate::core::retired::RetiredTasks;
 pub use crate::core::transport::{ClientError, PushTelemetryPacket};
 use crate::protocol::{aproto, slip};
 
@@ -61,7 +62,7 @@ pub struct AprotoClient {
     /// connect aborted but has not yet seen finish (a connect dropped
     /// while it waits leaves them here). The next connect waits for
     /// them before it publishes its session.
-    retired: Vec<tokio::task::JoinHandle<()>>,
+    retired: RetiredTasks,
     seq: u16,
     command_timeout: Duration,
     /// Optional pipeline counters; when set, every command round trip
@@ -85,7 +86,7 @@ impl AprotoClient {
             push_tlm_tx,
             reader_handle: None,
             writer_handle: None,
-            retired: Vec::new(),
+            retired: RetiredTasks::new(),
             seq: 0,
             command_timeout: Duration::from_secs(5),
             metrics: None,
@@ -134,13 +135,7 @@ impl AprotoClient {
         // outcome.
         self.retired.extend(self.reader_handle.take());
         self.retired.extend(self.writer_handle.take());
-        for h in &self.retired {
-            h.abort();
-        }
-        while let Some(h) = self.retired.last_mut() {
-            let _ = h.await;
-            self.retired.pop();
-        }
+        self.retired.finish().await;
 
         let connected = self.connected.clone();
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -285,8 +280,7 @@ impl AprotoClient {
             .into_iter()
             .flatten()
         {
-            h.abort();
-            self.retired.push(h);
+            self.retired.retire(h);
         }
         tracing::info!("Disconnected");
     }
