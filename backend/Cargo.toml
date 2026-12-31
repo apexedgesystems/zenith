@@ -51,7 +51,7 @@ path = "src/lib.rs"
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
-pprof = { version = "0.14", features = ["criterion", "flamegraph"] }
+pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 tempfile = "3"
 # A WebSocket client for the telemetry socket tests (both crates are
 # already in the tree through axum's WebSocket support)
