@@ -47,7 +47,7 @@ if [ "${1:-}" != "" ]; then
        fi ;;
   esac
   [ "$valid" = yes ] || {
-    echo "tag '$1' is not vX.Y.Z or vX.Y.Z-<pre-release> (Semantic Versioning 2.0.0)"; exit 1; }
+    printf '%s\n' "tag '$1' is not vX.Y.Z or vX.Y.Z-<pre-release> (Semantic Versioning 2.0.0)"; exit 1; }
 fi
 
 command -v jq >/dev/null 2>&1 || { echo "version-check.sh needs jq"; exit 1; }
@@ -55,25 +55,26 @@ command -v jq >/dev/null 2>&1 || { echo "version-check.sh needs jq"; exit 1; }
 cargo_v=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$here/Cargo.toml" | head -1)
 [ -n "$cargo_v" ] || { echo "no workspace version in Cargo.toml"; exit 1; }
 
-# A field that is missing or not a string reads as "none".
-field='if type == "string" then . else "none" end'
-npm_v=$(jq -r ".version | $field" "$here/frontend/package.json") || {
-  echo "cannot read frontend/package.json"; exit 1; }
-[ "$cargo_v" = "$npm_v" ] || {
-  echo "version mismatch: Cargo.toml $cargo_v, frontend/package.json $npm_v"; exit 1; }
+# The comparisons are made inside jq, on the JSON values. Read into the
+# shell first, a field holding "0.2.0\n" would lose its line feed and
+# pass for 0.2.0. A missing field, or one that is not this string,
+# fails; the values print as JSON, through printf since echo would
+# turn the escape back into the character, so that it shows.
+jq -e --arg v "$cargo_v" '.version == $v' "$here/frontend/package.json" >/dev/null 2>&1 || {
+  got=$(jq -c '.version' "$here/frontend/package.json" 2>/dev/null) || got=unreadable
+  printf '%s\n' "version mismatch: Cargo.toml \"$cargo_v\", frontend/package.json ${got:-unreadable}"; exit 1; }
 
 # The lockfile's own version and its entry for the root package (the
 # one keyed by the empty path), wherever in the file they stand.
-npm_lock_v=$(jq -r "[.version, .packages[\"\"].version] | map($field) | unique | join(\" and \")" \
-  "$here/frontend/package-lock.json") || {
-  echo "cannot read frontend/package-lock.json"; exit 1; }
-[ "$npm_v" = "$npm_lock_v" ] || {
-  echo "version mismatch: frontend/package.json $npm_v, frontend/package-lock.json $npm_lock_v (npm install --package-lock-only)"; exit 1; }
+jq -e --arg v "$cargo_v" '.version == $v and .packages[""].version == $v' \
+  "$here/frontend/package-lock.json" >/dev/null 2>&1 || {
+  got=$(jq -c '[.version, .packages[""].version]' "$here/frontend/package-lock.json" 2>/dev/null) || got=unreadable
+  printf '%s\n' "version mismatch: Cargo.toml \"$cargo_v\", frontend/package-lock.json ${got:-unreadable} as its own and its root package's version (npm install --package-lock-only)"; exit 1; }
 
 if [ "${1:-}" != "" ]; then
   tag_v=${1#v}
   tag_v=${tag_v%%-*}   # a pre-release tag (v0.2.0-rc1) proves its base version
   [ "$cargo_v" = "$tag_v" ] || {
-    echo "version mismatch: tag $1 but the code declares $cargo_v"; exit 1; }
+    printf '%s\n' "version mismatch: tag $1 but the code declares $cargo_v"; exit 1; }
 fi
 echo "version $cargo_v"
