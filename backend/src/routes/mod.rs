@@ -2,3 +2,4 @@
 //! main.rs gives each its path.
 
 pub(crate) mod auth;
+pub(crate) mod system;
