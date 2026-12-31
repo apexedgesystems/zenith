@@ -7072,51 +7072,7 @@ mod tests {
     /// with `block`, and every other command with SUCCESS, and keeps
     /// each command it is sent.
     async fn fake_vehicle(block: Vec<u8>) -> (SocketAddr, SentCommands) {
-        use protocol::{aproto, slip};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let sent = SentCommands::default();
-        let log = sent.clone();
-        tokio::spawn(async move {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                return;
-            };
-            let mut decoder = slip::Decoder::new();
-            let mut buf = [0u8; 65536];
-            while let Ok(n @ 1..) = sock.read(&mut buf).await {
-                for frame in decoder.feed(&buf[..n]) {
-                    let Some(cmd) = aproto::parse_packet(&frame) else {
-                        continue;
-                    };
-                    log.lock()
-                        .unwrap()
-                        .push((cmd.header.opcode, cmd.payload.clone()));
-                    // ACK: the command's opcode and sequence, status
-                    // SUCCESS, an immediate result, then the extra.
-                    let mut ack = Vec::new();
-                    ack.extend(cmd.header.opcode.to_le_bytes());
-                    ack.extend(cmd.header.sequence.to_le_bytes());
-                    ack.extend([0, aproto::STAGE_RESULT, 0, 0]);
-                    if cmd.header.opcode == aproto::EXEC_INSPECT {
-                        ack.extend(&block);
-                    }
-                    let mut reply = Vec::new();
-                    reply.extend(aproto::MAGIC.to_le_bytes());
-                    reply.extend([aproto::VERSION, aproto::FLAG_RESPONSE]);
-                    reply.extend(0u32.to_le_bytes());
-                    reply.extend(aproto::SYS_ACK.to_le_bytes());
-                    reply.extend(0u16.to_le_bytes());
-                    reply.extend((ack.len() as u16).to_le_bytes());
-                    reply.extend(ack);
-                    if sock.write_all(&slip::encode(&reply)).await.is_err() {
-                        return;
-                    }
-                }
-            }
-        });
-        (addr, sent)
+        vehicle_answering(vec![(protocol::aproto::EXEC_INSPECT, block)]).await
     }
 
     /// The tunable payload one upload carried: its FILE_CHUNK payloads
@@ -8763,5 +8719,892 @@ mod tests {
         );
         assert_eq!(targets["target-0"]["decoded_samples"], 0);
         assert_eq!(targets["target-0"]["last_sample_age_ms"], json!(null));
+    }
+
+    /* ---- Routes over a target's definitions ---- */
+
+    /// @test A target's tunable components, struct dictionaries and
+    /// command catalog are served as loaded: the tunable listing names
+    /// each TUNABLE_PARAM struct with fields, the struct routes list a
+    /// component and give its dictionary whole, and the catalog is empty
+    /// until one is loaded. A target with no dictionaries of its own
+    /// answers from the server-wide ones, which the two untargeted
+    /// routes serve. An unknown component or target answers 404.
+    #[tokio::test]
+    async fn a_targets_dictionaries_and_catalog_are_served_as_loaded() {
+        let server = Server::with_dicts(TWO_TARGETS, tunable_dicts());
+        let gain = serde_json::to_value(&tunable_dicts().components["Gain"]).unwrap();
+        let listing = json!({ "components": [{
+            "component": "Gain",
+            "structs": [{
+                "name": "GainParams",
+                "category": "TUNABLE_PARAM",
+                "size": 4,
+                "opcode": gain["structs"]["GainParams"]["opcode"],
+                "fieldCount": 3
+            }]
+        }] });
+
+        let (status, body) = server.get("/api/targets/target-0/params").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({ "tunable_components": [{
+                "component": "Gain", "struct_name": "GainParams", "size": 4, "field_count": 3
+            }] })
+        );
+        let (status, body) = server.get("/api/targets/target-0/structs").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), listing);
+        let (status, body) = server.get("/api/targets/target-0/structs/Gain").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), gain);
+
+        // Nothing server-wide yet.
+        let (status, body) = server.get("/api/structs").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), json!({ "components": [] }));
+        let (status, body) = server.get("/api/structs/Gain").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        // Server-wide dictionaries, and a target with none of its own.
+        {
+            let mut st = server.state.write().await;
+            st.struct_dicts = Arc::new(tunable_dicts());
+            st.targets.get_mut("target-1").unwrap().struct_dicts =
+                Arc::new(StructDictionary::default());
+        }
+        let (_, body) = server.get("/api/structs").await;
+        assert_eq!(parsed(&body), listing);
+        let (status, body) = server.get("/api/structs/Gain").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), gain);
+        let (_, body) = server.get("/api/targets/target-1/structs").await;
+        assert_eq!(parsed(&body), listing, "no fallback to the server-wide set");
+        let (status, body) = server.get("/api/targets/target-1/structs/Gain").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), gain);
+
+        let (status, body) = server.get("/api/targets/target-0/commands").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({ "quickCommands": [], "components": {} })
+        );
+        let catalog: crate::core::config_manager::CommandConfig = serde_json::from_value(json!({
+            "components": { "Motor": {
+                "fullUid": "0x00D000",
+                "commands": [{ "name": "SET_SPEED", "opcode": "0x0100" }]
+            }}
+        }))
+        .unwrap();
+        let expected = serde_json::to_value(&catalog.components).unwrap();
+        server
+            .state
+            .write()
+            .await
+            .targets
+            .get_mut("target-0")
+            .unwrap()
+            .commands_config = Some(Arc::new(catalog));
+        let (_, body) = server.get("/api/targets/target-0/commands").await;
+        let served = parsed(&body);
+        assert_eq!(served["components"], expected);
+        assert_eq!(
+            served["components"]["Motor"]["commands"][0]["name"],
+            "SET_SPEED"
+        );
+
+        for uri in [
+            "/api/targets/target-0/structs/Nope",
+            "/api/targets/target-9/structs",
+            "/api/targets/target-9/structs/Gain",
+            "/api/targets/target-9/params",
+            "/api/targets/target-9/commands",
+        ] {
+            let (status, body) = server.get(uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+        }
+    }
+
+    /// A vehicle on loopback for one connection: it answers every
+    /// command with SUCCESS, carrying the extra `extras` gives for its
+    /// opcode, and keeps each command it is sent.
+    async fn vehicle_answering(extras: Vec<(u16, Vec<u8>)>) -> (SocketAddr, SentCommands) {
+        use protocol::{aproto, slip};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sent = SentCommands::default();
+        let log = sent.clone();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut decoder = slip::Decoder::new();
+            let mut buf = [0u8; 65536];
+            while let Ok(n @ 1..) = sock.read(&mut buf).await {
+                for frame in decoder.feed(&buf[..n]) {
+                    let Some(cmd) = aproto::parse_packet(&frame) else {
+                        continue;
+                    };
+                    log.lock()
+                        .unwrap()
+                        .push((cmd.header.opcode, cmd.payload.clone()));
+                    let mut ack = Vec::new();
+                    ack.extend(cmd.header.opcode.to_le_bytes());
+                    ack.extend(cmd.header.sequence.to_le_bytes());
+                    ack.extend([0, aproto::STAGE_RESULT, 0, 0]);
+                    if let Some((_, extra)) = extras.iter().find(|(op, _)| *op == cmd.header.opcode)
+                    {
+                        ack.extend(extra);
+                    }
+                    let mut reply = Vec::new();
+                    reply.extend(aproto::MAGIC.to_le_bytes());
+                    reply.extend([aproto::VERSION, aproto::FLAG_RESPONSE]);
+                    reply.extend(0u32.to_le_bytes());
+                    reply.extend(aproto::SYS_ACK.to_le_bytes());
+                    reply.extend(0u16.to_le_bytes());
+                    reply.extend((ack.len() as u16).to_le_bytes());
+                    reply.extend(ack);
+                    if sock.write_all(&slip::encode(&reply)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        (addr, sent)
+    }
+
+    /// A server whose one apex target is configured to dial `vehicle`.
+    fn server_for(vehicle: SocketAddr) -> Server {
+        Server::new(&format!(
+            r#"
+            [[targets]]
+            name = "apex"
+            host = "{}"
+            port = {}
+            "#,
+            vehicle.ip(),
+            vehicle.port()
+        ))
+    }
+
+    /// The audit log as (action, detail, status), oldest first.
+    fn audited(server: &Server) -> Vec<(String, Option<String>, String)> {
+        server
+            .audit()
+            .into_iter()
+            .map(|e| (e.action, e.detail, e.status))
+            .collect()
+    }
+
+    /// @test The registry lists the manifest's components, an instance
+    /// by name and index. Each is unreachable while the link is down
+    /// and probed with a no-op once it is up. A target with no manifest
+    /// answers 404 saying so.
+    #[tokio::test]
+    async fn the_registry_lists_manifest_components_and_probes_a_connected_link() {
+        let (vehicle, sent) = vehicle_answering(vec![]).await;
+        let server = server_for(vehicle);
+        let registry = "/api/targets/target-0/registry";
+
+        let (status, body) = server.get(registry).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("No app manifest"), "{body}");
+        let (status, body) = server.get("/api/targets/target-9/registry").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        let manifest: crate::core::config_manager::AppManifest = serde_json::from_value(json!({
+            "application": "demo",
+            "components": [
+                { "name": "Executive", "fullUid": "0x000000", "type": "EXECUTIVE" },
+                { "name": "Motor", "fullUid": "0x00D001", "type": "SW_MODEL", "instanceIndex": 1 }
+            ]
+        }))
+        .unwrap();
+        server
+            .state
+            .write()
+            .await
+            .targets
+            .get_mut("target-0")
+            .unwrap()
+            .manifest = Some(Arc::new(manifest));
+        let components = |reachable: bool| {
+            json!({ "components": [
+                { "fullUid": "0x000000", "name": "Executive", "type": "EXECUTIVE", "reachable": reachable },
+                { "fullUid": "0x00D001", "name": "Motor #1", "type": "SW_MODEL", "reachable": reachable }
+            ] })
+        };
+
+        let (status, body) = server.get(registry).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), components(false));
+        assert!(sent.lock().unwrap().is_empty(), "a down link was probed");
+
+        let link = server.link("target-0").await;
+        link.lock()
+            .await
+            .connect(&vehicle.ip().to_string(), vehicle.port())
+            .await
+            .unwrap();
+        let (status, body) = server.get(registry).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), components(true));
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [
+                (protocol::aproto::SYS_NOOP, vec![]),
+                (protocol::aproto::SYS_NOOP, vec![])
+            ]
+        );
+        link.lock().await.disconnect();
+    }
+
+    /// @test A target added at runtime gets an id of its own, is listed
+    /// with the default protocol and audited with its name and address;
+    /// removing it takes it off the list and is audited too. A target
+    /// directory that does not exist is refused and adds nothing, and
+    /// removing a target that does not exist answers 404.
+    #[tokio::test]
+    async fn a_target_is_added_and_removed_at_runtime_and_both_are_audited() {
+        let server = Server::new(APEX_TARGET);
+        let ids = |body: &str| -> Vec<String> {
+            parsed(body)["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        let (status, body) = server
+            .post(
+                "/api/targets/add",
+                json!({ "name": "x", "host": "127.0.0.1", "dir": "/no/such/directory" }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, body) = server
+            .call(request(
+                Method::POST,
+                "/api/targets/target-9/remove",
+                &[],
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(server.audit().is_empty());
+
+        let (status, body) = server
+            .post(
+                "/api/targets/add",
+                json!({ "name": "extra", "host": "127.0.0.1", "port": 9100 }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let added = parsed(&body);
+        let id = added["id"].as_str().unwrap().to_string();
+        assert!(
+            id.starts_with("target-") && id.len() == "target-".len() + 8 && id != "target-0",
+            "{id}"
+        );
+        assert_eq!(
+            (&added["name"], &added["host"], &added["port"]),
+            (&json!("extra"), &json!("127.0.0.1"), &json!(9100))
+        );
+
+        let (_, body) = server.get("/api/targets").await;
+        assert_eq!(ids(&body), ["target-0".to_string(), id.clone()]);
+        let listed = parsed(&body);
+        let entry = &listed["targets"][1];
+        assert_eq!(
+            (
+                &entry["name"],
+                &entry["port"],
+                &entry["connected"],
+                &entry["protocol"]
+            ),
+            (
+                &json!("extra"),
+                &json!(9100),
+                &json!(false),
+                &json!("aproto-slip")
+            )
+        );
+
+        let (status, body) = server
+            .call(request(
+                Method::POST,
+                &format!("/api/targets/{id}/remove"),
+                &[],
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), json!({ "removed": id }));
+        let (_, body) = server.get("/api/targets").await;
+        assert_eq!(ids(&body), ["target-0"]);
+
+        let audit = server.audit();
+        let rows: Vec<_> = audit
+            .iter()
+            .map(|e| {
+                (
+                    e.action.as_str(),
+                    e.target_id.as_deref(),
+                    e.detail.as_deref(),
+                    e.status.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "add_target",
+                    Some(id.as_str()),
+                    Some("name=extra host=127.0.0.1:9100"),
+                    "ok"
+                ),
+                ("remove_target", Some(id.as_str()), Some("name=extra"), "ok"),
+            ]
+        );
+    }
+
+    /* ---- Routes that reach the vehicle ---- */
+
+    /// @test Connect over HTTP brings the link up and is audited with
+    /// the address dialed; asked again it reports the link already up
+    /// and audits nothing more. The target list then shows the link
+    /// connected. A dial nothing answers is a 502, audited as the
+    /// error, and an unknown target a 404 with no audit row.
+    #[tokio::test]
+    async fn connect_over_http_brings_the_link_up_once_and_is_audited() {
+        let (vehicle, _sent) = vehicle_answering(vec![]).await;
+        let server = server_for(vehicle);
+        let connect = |id: &str| {
+            request(
+                Method::POST,
+                &format!("/api/targets/{id}/connect"),
+                &[],
+                None,
+            )
+        };
+
+        let (status, body) = server.call(connect("target-9")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(server.audit().is_empty());
+
+        let (status, body) = server.call(connect("target-0")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({ "status": "connected", "target": "target-0" })
+        );
+        let (status, body) = server.call(connect("target-0")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({ "status": "already_connected", "target": "target-0" })
+        );
+        let (_, body) = server.get("/api/targets").await;
+        assert_eq!(parsed(&body)["targets"][0]["connected"], true);
+        assert_eq!(
+            audited(&server),
+            [(
+                "connect_target".to_string(),
+                Some(format!("127.0.0.1:{}", vehicle.port())),
+                "ok".to_string()
+            )]
+        );
+
+        let (status, body) = server
+            .call(request(
+                Method::POST,
+                "/api/targets/target-0/disconnect",
+                &[],
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server.get("/api/targets").await;
+        assert_eq!(parsed(&body)["targets"][0]["connected"], false);
+
+        // A port nothing listens on: bound, read, and closed again.
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let unanswered = server_for(closed);
+        let (status, body) = unanswered.call(connect("target-0")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        let rows = audited(&unanswered);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "connect_target");
+        assert!(rows[0].2.starts_with("err: Connect failed"), "{rows:?}");
+    }
+
+    /// @test The no-op and health routes send their command to the
+    /// executive and answer with its acknowledgement; on a link that is
+    /// down both answer 502, and for an unknown target 404.
+    #[tokio::test]
+    async fn noop_and_health_over_http_answer_with_the_vehicles_ack() {
+        use protocol::aproto::{EXEC_GET_HEALTH, SYS_NOOP};
+        let (vehicle, sent) = vehicle_answering(vec![(EXEC_GET_HEALTH, vec![0xAB, 0xCD])]).await;
+        let server = server_for(vehicle);
+        let noop = || request(Method::POST, "/api/targets/target-0/noop", &[], None);
+
+        let (status, body) = server.call(noop()).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        let (status, body) = server.get("/api/targets/target-0/health").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        let (status, body) = server.get("/api/targets/target-9/health").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        let link = server.link("target-0").await;
+        link.lock()
+            .await
+            .connect(&vehicle.ip().to_string(), vehicle.port())
+            .await
+            .unwrap();
+        let (status, body) = server.call(noop()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({ "status": 0, "status_name": "SUCCESS" })
+        );
+        let (status, body) = server.get("/api/targets/target-0/health").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({ "status": 0, "status_name": "SUCCESS", "extra_hex": "abcd", "extra_length": 2 })
+        );
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [(SYS_NOOP, vec![]), (EXEC_GET_HEALTH, vec![])]
+        );
+        link.lock().await.disconnect();
+    }
+
+    /// @test A restart over HTTP sends the executive its restart
+    /// command, leaves the link down, as the executive closes it, and is
+    /// audited; on a link already down it is a 502 audited as the error.
+    #[tokio::test]
+    async fn a_restart_over_http_takes_the_link_down_and_is_audited() {
+        let (vehicle, sent) = vehicle_answering(vec![]).await;
+        let server = server_for(vehicle);
+        let restart = || request(Method::POST, "/api/targets/target-0/restart", &[], None);
+
+        let (status, body) = server.call(restart()).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+
+        let link = server.link("target-0").await;
+        link.lock()
+            .await
+            .connect(&vehicle.ip().to_string(), vehicle.port())
+            .await
+            .unwrap();
+        let (status, body) = server.call(restart()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answer = parsed(&body);
+        assert_eq!(
+            (&answer["status"], &answer["status_name"]),
+            (&json!(0), &json!("SUCCESS"))
+        );
+        assert_eq!(*sent.lock().unwrap(), [(0x0127, vec![])]);
+        assert_eq!(link.lock().await.state_word(), None, "the link is still up");
+
+        let rows = audited(&server);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].0, "restart_executive");
+        assert!(rows[0].2.starts_with("err: "), "{rows:?}");
+        assert_eq!(
+            rows[1],
+            (
+                "restart_executive".to_string(),
+                Some("execve restart, connection closed as expected".to_string()),
+                "ok".to_string()
+            )
+        );
+    }
+
+    /// @test A library swap over HTTP locks the component, uploads the
+    /// library's bytes and reloads it, and is audited with what was
+    /// swapped. A body that is not base64, an empty library and a name
+    /// carrying a path are refused with 400 before the link is touched
+    /// and are not audited; a link that is down is a 502 audited as the
+    /// error.
+    #[tokio::test]
+    async fn a_library_swap_over_http_uploads_the_library_and_is_audited() {
+        use base64::Engine;
+        let (vehicle, sent) = vehicle_answering(vec![]).await;
+        let server = server_for(vehicle);
+        let library = b"\x7fELF not really".to_vec();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&library);
+        let uri = "/api/targets/target-0/components/00D000/library";
+        let body = |name: &str, bank: &str, content: &str| {
+            json!({
+                "component_name": name,
+                "instance_index": 2,
+                "inactive_bank": bank,
+                "content_base64": content
+            })
+        };
+
+        let link = server.link("target-0").await;
+        link.lock()
+            .await
+            .connect(&vehicle.ip().to_string(), vehicle.port())
+            .await
+            .unwrap();
+        for (label, refused) in [
+            ("not base64", body("Motor", "bank_b", "***")),
+            ("an empty library", body("Motor", "bank_b", "")),
+            ("a path in the name", body("../Motor", "bank_b", &encoded)),
+            ("a path in the bank", body("Motor", "bank/b", &encoded)),
+        ] {
+            let (status, text) = server.post(uri, refused).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {text}");
+        }
+        assert!(sent.lock().unwrap().is_empty(), "a refused swap was sent");
+        assert!(server.audit().is_empty(), "a refused swap was audited");
+
+        let (status, text) = server.post(uri, body("Motor", "bank_b", &encoded)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(
+            parsed(&text),
+            json!({ "status": 0, "status_name": "SUCCESS", "uploaded_bytes": library.len() })
+        );
+        let uid = 0x00D000u32.to_le_bytes().to_vec();
+        {
+            let commands = sent.lock().unwrap();
+            assert_eq!(commands.first(), Some(&(0x0114, uid.clone())), "lock first");
+            assert_eq!(commands.last(), Some(&(0x0126, uid)), "reload last");
+            let uploaded: Vec<u8> = commands
+                .iter()
+                .filter(|(opcode, _)| *opcode == protocol::aproto::FILE_CHUNK)
+                .flat_map(|(_, payload)| payload[2..].to_vec())
+                .collect();
+            assert_eq!(uploaded, library);
+        }
+        link.lock().await.disconnect();
+
+        let (status, text) = server.post(uri, body("Motor", "bank_b", &encoded)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
+        let detail = Some(format!(
+            "uid=0x00D000 comp=Motor idx=2 bank=bank_b bytes={}",
+            library.len()
+        ));
+        let rows = audited(&server);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            rows[0],
+            ("swap_library".to_string(), detail.clone(), "ok".to_string())
+        );
+        assert_eq!(
+            (&rows[1].0, &rows[1].1),
+            (&"swap_library".to_string(), &detail)
+        );
+        assert!(rows[1].2.starts_with("err: "), "{rows:?}");
+    }
+
+    /// @test The staged digest and the staged verify relay what the
+    /// vehicle reports: the digest's rows with their hashes and verdict
+    /// names, and one component's verdict with the hashes its staged
+    /// file declares. The verify sends the component's uid. A reply too
+    /// short to parse is a 502, as is a link that is down.
+    #[tokio::test]
+    async fn the_staged_digest_and_verify_relay_the_vehicles_verdicts() {
+        let mut page = Vec::new();
+        page.extend(2u16.to_le_bytes()); // total
+        page.extend(0u16.to_le_bytes()); // first
+        page.extend([2, 0, 0, 0]); // count, reserved
+        for (uid, hash, crc, verdict) in [
+            (0x00D000u32, 0xAABBCCDDu32, 0x11223344u32, 0u8),
+            (0x00D001, 0, 0, 7),
+        ] {
+            page.extend(uid.to_le_bytes());
+            page.extend(hash.to_le_bytes());
+            page.extend(crc.to_le_bytes());
+            page.extend([verdict, 0, 0, 0]);
+        }
+        let mut verdict = vec![9u8, 0, 0, 0];
+        verdict.extend(0xFEF9BC60u32.to_le_bytes());
+        verdict.extend(0x600DF00Du32.to_le_bytes());
+        let digest = "/api/targets/target-0/tprm/staged";
+        let verify = || {
+            request(
+                Method::POST,
+                "/api/targets/target-0/params/00D000/verify",
+                &[],
+                None,
+            )
+        };
+
+        let (vehicle, sent) = vehicle_answering(vec![
+            (tprm::OP_READBACK_TPRM, page),
+            (tprm::OP_VERIFY_TPRM, verdict),
+        ])
+        .await;
+        let server = server_for(vehicle);
+        let (status, body) = server.get(digest).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        let (status, body) = server.call(verify()).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+
+        let link = server.link("target-0").await;
+        link.lock()
+            .await
+            .connect(&vehicle.ip().to_string(), vehicle.port())
+            .await
+            .unwrap();
+        let (status, body) = server.get(digest).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({ "total": 2, "first": 0, "rows": [
+                {
+                    "fullUid": "0x00D000", "layout_hash": "0xAABBCCDD",
+                    "payload_crc": "0x11223344", "verdict": 0, "verdict_name": "OK"
+                },
+                {
+                    "fullUid": "0x00D001", "layout_hash": "0x00000000",
+                    "payload_crc": "0x00000000", "verdict": 7, "verdict_name": "CRC_MISMATCH"
+                }
+            ] })
+        );
+        let (status, body) = server.call(verify()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            parsed(&body),
+            json!({
+                "fullUid": "0x00D000",
+                "ok": false,
+                "verdict": 9,
+                "verdict_name": "CONSTRAINT_VIOLATION",
+                "declared_layout_hash": "0xFEF9BC60",
+                "declared_payload_crc": "0x600DF00D"
+            })
+        );
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [
+                (tprm::OP_READBACK_TPRM, vec![]),
+                (tprm::OP_VERIFY_TPRM, 0x00D000u32.to_le_bytes().to_vec())
+            ]
+        );
+        link.lock().await.disconnect();
+
+        // A vehicle whose replies carry nothing to parse.
+        let (vehicle, _sent) = vehicle_answering(vec![]).await;
+        let server = server_for(vehicle);
+        let link = server.link("target-0").await;
+        link.lock()
+            .await
+            .connect(&vehicle.ip().to_string(), vehicle.port())
+            .await
+            .unwrap();
+        let (status, body) = server.get(digest).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(body.contains("digest parse"), "{body}");
+        let (status, body) = server.call(verify()).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(body.contains("verdict parse"), "{body}");
+        link.lock().await.disconnect();
+    }
+
+    /// @test On a telemetry-only link every route that commands the
+    /// vehicle answers 501 and names the protocol, and none of the
+    /// audited ones writes a row.
+    #[tokio::test]
+    async fn the_command_routes_answer_501_on_a_telemetry_only_link() {
+        let server = Server::new(
+            r#"
+            [[targets]]
+            name = "stream"
+            host = "127.0.0.1"
+            port = 9
+            protocol = "ccsds-spp"
+            carrier = "udp"
+            listen_port = 0
+            "#,
+        );
+        let swap = json!({ "component_name": "Motor", "content_base64": "AAAA" });
+        for (label, request) in [
+            (
+                "noop",
+                request(Method::POST, "/api/targets/target-0/noop", &[], None),
+            ),
+            (
+                "health",
+                request(Method::GET, "/api/targets/target-0/health", &[], None),
+            ),
+            (
+                "restart",
+                request(Method::POST, "/api/targets/target-0/restart", &[], None),
+            ),
+            (
+                "library swap",
+                request(
+                    Method::POST,
+                    "/api/targets/target-0/components/00D000/library",
+                    &[],
+                    Some(swap),
+                ),
+            ),
+            (
+                "staged digest",
+                request(Method::GET, "/api/targets/target-0/tprm/staged", &[], None),
+            ),
+            (
+                "staged verify",
+                request(
+                    Method::POST,
+                    "/api/targets/target-0/params/00D000/verify",
+                    &[],
+                    None,
+                ),
+            ),
+        ] {
+            let (status, body) = server.call(request).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{label}: {body}");
+            assert!(body.contains("ccsds-spp"), "{label}: {body}");
+        }
+        assert!(server.audit().is_empty());
+    }
+
+    /* ---- Credentials for the socket and the session ---- */
+
+    /// @test With auth on, a bearer-token client is given a socket
+    /// ticket, and that ticket opens the telemetry socket through the
+    /// router on a real connection: a sample published for the target
+    /// arrives as a JSON frame. A signed-in browser is refused a ticket,
+    /// since its session opens the socket. With auth off the route
+    /// hands back a placeholder.
+    #[tokio::test]
+    async fn a_ticket_from_the_ticket_route_opens_the_socket_and_samples_arrive() {
+        use futures_util::StreamExt;
+        let server = Server::new(&auth_on());
+        let now = chrono::Utc::now().timestamp();
+        let token = crate::core::auth::mint_token("api-client", SECRET, now).unwrap();
+        let bearer = format!("Bearer {token}");
+        let sessions = server.state.read().await.sessions.clone();
+        let (session, _) = sessions.create("ops", now_ms()).unwrap();
+        let cookie = format!("{}={session}", crate::core::session::COOKIE_NAME);
+        let ask =
+            |headers: &[(&str, &str)]| request(Method::POST, "/api/auth/ws-ticket", headers, None);
+
+        let (status, body) = server
+            .call(ask(&[
+                ("cookie", &cookie),
+                ("sec-fetch-site", "same-origin"),
+            ]))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let (status, body) = server.call(ask(&[("authorization", &bearer)])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answer = parsed(&body);
+        assert_eq!(
+            answer["expires_in"],
+            json!(crate::core::auth::WS_TICKET_TTL_SECS)
+        );
+        let ticket = answer["ticket"].as_str().unwrap().to_string();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(server.state.clone(), &[], 50);
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let live = format!("ws://{addr}/api/targets/target-0/telemetry/live");
+        assert!(
+            tokio_tungstenite::connect_async(live.as_str())
+                .await
+                .is_err(),
+            "the socket opened with no credential"
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("{live}?ticket={ticket}"))
+            .await
+            .expect("the ticket did not open the socket");
+
+        let sample_tx = server.state.read().await.targets["target-0"]
+            .sample_tx
+            .clone();
+        sample_tx.send(sample("A.x", 5_000, 1.5)).unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("no frame arrived")
+            .expect("the socket closed")
+            .unwrap();
+        let sent = parsed(frame.to_text().unwrap());
+        assert_eq!(
+            (&sent["channel"], &sent["timestamp_ms"], &sent["value"]),
+            (&json!("A.x"), &json!(5_000), &json!(1.5))
+        );
+
+        let open = Server::new(APEX_TARGET);
+        let (status, body) = open.call(ask(&[])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body), json!({ "ticket": "auth-disabled" }));
+    }
+
+    /// @test The keep-alive route extends the caller's browser session
+    /// and reports it live. A bearer-token client has no session to keep
+    /// alive and is refused, as is a session that has ended. With auth
+    /// off the route says so and keeps nothing.
+    #[tokio::test]
+    async fn the_keep_alive_route_refreshes_a_browser_session_only() {
+        let server = Server::new(&auth_on());
+        let now = chrono::Utc::now().timestamp();
+        let token = crate::core::auth::mint_token("api-client", SECRET, now).unwrap();
+        let bearer = format!("Bearer {token}");
+        let sessions = server.state.read().await.sessions.clone();
+        let (session, _) = sessions.create("ops", now_ms()).unwrap();
+        let cookie = format!("{}={session}", crate::core::session::COOKIE_NAME);
+        let refresh = |headers: &[(&str, &str)]| {
+            request(Method::POST, "/api/auth/session/refresh", headers, None)
+        };
+        let as_browser = [
+            ("cookie", cookie.as_str()),
+            ("sec-fetch-site", "same-origin"),
+        ];
+
+        let (status, body) = server.call(refresh(&as_browser)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let live = parsed(&body);
+        assert_eq!(
+            (&live["auth_enabled"], &live["user"]),
+            (&json!(true), &json!("ops")),
+            "{body}"
+        );
+
+        let (status, body) = server.call(refresh(&[("authorization", &bearer)])).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert!(body.contains("no browser session"), "{body}");
+
+        let (status, body) = server
+            .call(request(
+                Method::DELETE,
+                "/api/auth/session",
+                &as_browser,
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let (status, body) = server.call(refresh(&as_browser)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        let open = Server::new(APEX_TARGET);
+        let (status, body) = open.call(refresh(&[])).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(parsed(&body)["auth_enabled"], false, "{body}");
     }
 }
