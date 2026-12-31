@@ -27,7 +27,7 @@ toml = "0.8"
 rusqlite = { version = "0.31", features = ["bundled"] }
 
 # Auth
-jsonwebtoken = "9"
+jsonwebtoken = "12"
 argon2 = { version = "0.5", features = ["std"] }
 # Browser session ids are stored as SHA-256 digests, never in the clear
 sha2 = "0.11"
